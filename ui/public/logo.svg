@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Soma">
+  <rect width="512" height="512" fill="#fff"/>
+  <g fill="#111111">
+    <path d="M196 70H316V190L256 250L196 190Z"/>
+    <path d="M442 196V316H322L262 256L322 196Z"/>
+    <path d="M316 442H196V322L256 262L316 322Z"/>
+    <path d="M70 316V196H190L250 256L190 316Z"/>
+  </g>
+</svg>
