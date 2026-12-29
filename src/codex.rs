@@ -333,12 +333,14 @@ async fn execute_codex_turn(
     }
     args.extend(["-o", out_str, session_id, "-"]);
 
-    let mut child = Command::new(&bin)
-        .args(&args)
+    let mut cmd = Command::new(&bin);
+    cmd.args(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+    let mut child = cmd.spawn()?;
 
     if let Some(mut stdin) = child.stdin.take() {
         stdin.write_all(prompt.as_bytes()).await?;
@@ -504,11 +506,17 @@ pub fn find_codex_binary() -> Option<PathBuf> {
         }
     }
 
-    let candidates = [
+    #[cfg(target_os = "macos")]
+    let candidates: &[&str] = &[
         "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
         "/opt/homebrew/bin/codex",
         "/usr/local/bin/codex",
     ];
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let candidates: &[&str] = &["/usr/local/bin/codex", "/usr/bin/codex"];
+    #[cfg(windows)]
+    let candidates: &[&str] = &[];
+
     for c in candidates {
         let p = PathBuf::from(c);
         if p.is_file() {
@@ -516,16 +524,31 @@ pub fn find_codex_binary() -> Option<PathBuf> {
         }
     }
 
-    if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let p = dir.join("codex");
+    if let Some(home) = crate::home_dir() {
+        #[cfg(windows)]
+        let home_candidates = [
+            home.join(".local").join("bin").join("codex.exe"),
+            home.join("AppData").join("Roaming").join("npm").join("codex.cmd"),
+            home.join("AppData").join("Roaming").join("npm").join("codex.exe"),
+        ];
+        #[cfg(not(windows))]
+        let home_candidates = [
+            home.join(".local").join("bin").join("codex"),
+            home.join(".npm-global").join("bin").join("codex"),
+        ];
+        for p in home_candidates {
             if p.is_file() {
                 return Some(p);
             }
         }
     }
 
-    None
+    #[cfg(windows)]
+    let path_names = ["codex.exe", "codex.cmd", "codex.bat", "codex"];
+    #[cfg(not(windows))]
+    let path_names = ["codex"];
+
+    crate::find_binary_in_path(&path_names)
 }
 
 pub fn list_codex_sessions(limit: usize) -> Vec<CodexSessionInfo> {
@@ -538,8 +561,8 @@ pub fn list_codex_sessions(limit: usize) -> Vec<CodexSessionInfo> {
 }
 
 fn list_codex_sessions_from_sqlite(limit: usize) -> Option<Vec<CodexSessionInfo>> {
-    let home = std::env::var("HOME").ok()?;
-    let db_path = PathBuf::from(home).join(".codex").join("state_5.sqlite");
+    let home = crate::home_dir()?;
+    let db_path = home.join(".codex").join("state_5.sqlite");
     if !db_path.is_file() {
         return None;
     }
@@ -597,10 +620,10 @@ fn list_codex_sessions_from_sqlite(limit: usize) -> Option<Vec<CodexSessionInfo>
 }
 
 fn list_codex_sessions_from_jsonl(limit: usize) -> Vec<CodexSessionInfo> {
-    let Ok(home) = std::env::var("HOME") else {
+    let Some(home) = crate::home_dir() else {
         return Vec::new();
     };
-    let index_path = PathBuf::from(home).join(".codex").join("session_index.jsonl");
+    let index_path = home.join(".codex").join("session_index.jsonl");
     let Ok(content) = std::fs::read_to_string(index_path) else {
         return Vec::new();
     };

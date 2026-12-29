@@ -1,6 +1,6 @@
 # Soma
 
-Native macOS & Linux desktop app + single-binary Rust broker (Tauri v2 + Axum + SQLite WAL + minimalist Notion-style UI) to connect existing **Codex**, **Claude Code**, and **Antigravity** conversations inside shared **Spaces**, preserving each chat's context.
+Native macOS, Linux & Windows desktop app + single-binary Rust broker (Tauri v2 + Axum + SQLite WAL + minimalist Notion-style UI) to connect existing **Codex**, **Claude Code**, and **Antigravity** conversations inside shared **Spaces**, preserving each chat's context.
 
 ![Soma](docs/screenshot.png)
 
@@ -70,6 +70,36 @@ This builds the UI, compiles the native Linux desktop binary (`~/.local/bin/soma
 
 ---
 
+## How to Install on Windows
+
+### Prerequisites
+- **Windows 10/11** (WebView2 is built in on Windows 11; install the [WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) on Windows 10 if missing)
+- **Visual Studio Build Tools** with the *Desktop development with C++* workload
+- **Rust** (`winget install Rustlang.Rustup`)
+- **Node.js + pnpm** (`winget install OpenJS.NodeJS.LTS` then `corepack enable && corepack prepare pnpm@latest --activate`)
+- *(Optional, for sharing Spaces over the internet)* **cloudflared** (`winget install Cloudflare.cloudflared`)
+
+### Build and Install
+
+```powershell
+git clone git@github.com:Franky03/soma.git $HOME\soma
+cd $HOME\soma
+.\scripts\build-windows-app.ps1
+```
+
+This builds the UI, compiles `soma-desktop.exe`, installs the `soma` CLI into `%USERPROFILE%\.cargo\bin\soma.exe`, installs **Soma** to `%LOCALAPPDATA%\Soma\Soma.exe`, and creates a Start Menu shortcut.
+
+---
+
+## Prebuilt Releases (GitHub Actions)
+
+Tagging a release (`git tag v0.1.0 && git push origin v0.1.0`) or manually triggering the **Release** workflow in GitHub Actions builds installers for all three platforms:
+- **macOS (Apple Silicon):** `.dmg` / `.app`
+- **Linux (x86_64):** `.AppImage` / `.deb`
+- **Windows (x86_64):** `.msi` / `.exe` (NSIS)
+
+---
+
 ## Connect Your Agents
 
 ### Codex (Native — recommended, zero "Thinking" in idle)
@@ -91,7 +121,7 @@ args = ["mcp"]
 
 ---
 
-## Share a Space Between Macs
+## Share a Space Between Machines
 
 Each invite is **strictly scoped to one single Space** — guests cannot view other spaces, settings, or your local Codex sessions (`403 Forbidden`).
 

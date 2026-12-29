@@ -42,18 +42,20 @@ impl TunnelManager {
         let bin = find_cloudflared_binary()
             .ok_or_else(|| anyhow::anyhow!("cloudflared not found (install with: brew install cloudflared)"))?;
 
-        let mut child = Command::new(&bin)
-            .args([
-                "tunnel",
-                "--no-autoupdate",
-                "--url",
-                &format!("http://127.0.0.1:{}", port),
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()?;
+        let mut cmd = Command::new(&bin);
+        cmd.args([
+            "tunnel",
+            "--no-autoupdate",
+            "--url",
+            &format!("http://127.0.0.1:{}", port),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000);
+        let mut child = cmd.spawn()?;
 
         let stderr = child
             .stderr
@@ -118,23 +120,31 @@ fn extract_trycloudflare_url(line: &str) -> Option<String> {
 }
 
 pub fn find_cloudflared_binary() -> Option<PathBuf> {
-    let candidates = [
-        "/opt/homebrew/bin/cloudflared",
-        "/usr/local/bin/cloudflared",
-    ];
-    for c in candidates {
-        let p = PathBuf::from(c);
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let p = dir.join("cloudflared");
+    #[cfg(not(windows))]
+    {
+        for c in ["/opt/homebrew/bin/cloudflared", "/usr/local/bin/cloudflared", "/usr/bin/cloudflared"] {
+            let p = PathBuf::from(c);
             if p.is_file() {
                 return Some(p);
             }
         }
     }
-    None
+    #[cfg(windows)]
+    {
+        for c in [
+            r"C:\Program Files (x86)\cloudflared\cloudflared.exe",
+            r"C:\Program Files\cloudflared\cloudflared.exe",
+        ] {
+            let p = PathBuf::from(c);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    #[cfg(windows)]
+    let names = ["cloudflared.exe", "cloudflared"];
+    #[cfg(not(windows))]
+    let names = ["cloudflared"];
+
+    crate::find_binary_in_path(&names)
 }

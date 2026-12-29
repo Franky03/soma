@@ -25,9 +25,42 @@ use crate::remote::RemoteWorkerManager;
 use crate::server::{AppState, build_router};
 use crate::tunnel::TunnelManager;
 
-pub fn default_db_path() -> PathBuf {
+pub fn home_dir() -> Option<PathBuf> {
     if let Ok(home) = std::env::var("HOME") {
-        PathBuf::from(home).join(".soma").join("pool.db")
+        if !home.trim().is_empty() {
+            return Some(PathBuf::from(home));
+        }
+    }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        if !profile.trim().is_empty() {
+            return Some(PathBuf::from(profile));
+        }
+    }
+    if let (Ok(drive), Ok(path)) = (std::env::var("HOMEDRIVE"), std::env::var("HOMEPATH")) {
+        let combined = format!("{}{}", drive, path);
+        if !combined.trim().is_empty() {
+            return Some(PathBuf::from(combined));
+        }
+    }
+    None
+}
+
+pub fn find_binary_in_path(names: &[&str]) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        for name in names {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+pub fn default_db_path() -> PathBuf {
+    if let Some(home) = home_dir() {
+        home.join(".soma").join("pool.db")
     } else {
         PathBuf::from(".soma").join("pool.db")
     }

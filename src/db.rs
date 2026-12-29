@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::io::Read;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -948,9 +947,7 @@ fn sanitize_intent(input: &str) -> String {
 
 fn generate_token_hex(num_bytes: usize) -> String {
     let mut buf = vec![0u8; num_bytes];
-    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-        let _ = f.read_exact(&mut buf);
-    } else {
+    if getrandom::getrandom(&mut buf).is_err() {
         let nanos = Utc::now().timestamp_nanos_opt().unwrap_or(0) as u64;
         for (i, b) in buf.iter_mut().enumerate() {
             *b = ((nanos >> ((i % 8) * 8)) ^ (i as u64 * 31)) as u8;

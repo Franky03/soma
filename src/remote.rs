@@ -390,12 +390,14 @@ async fn run_local_codex_for_remote(
     }
     args.extend(["-o", out_str, session_id, "-"]);
 
-    let mut child = Command::new(&bin)
-        .args(&args)
+    let mut cmd = Command::new(&bin);
+    cmd.args(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+    let mut child = cmd.spawn()?;
 
     if let Some(mut stdin) = child.stdin.take() {
         stdin.write_all(prompt.as_bytes()).await?;
@@ -531,6 +533,8 @@ async fn run_local_claude_for_remote(
             cmd.current_dir(dir);
         }
     }
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
 
     let mut child = cmd.spawn()?;
     if let Some(mut stdin) = child.stdin.take() {

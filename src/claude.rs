@@ -327,6 +327,8 @@ async fn execute_claude_turn(
             cmd.current_dir(dir);
         }
     }
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
 
     let mut child = cmd.spawn()?;
     if let Some(mut stdin) = child.stdin.take() {
@@ -478,38 +480,48 @@ pub fn find_claude_binary() -> Option<PathBuf> {
         }
     }
 
-    if let Ok(home) = std::env::var("HOME") {
-        let local = PathBuf::from(home).join(".local").join("bin").join("claude");
-        if local.is_file() {
-            return Some(local);
-        }
-    }
-
-    let candidates = ["/opt/homebrew/bin/claude", "/usr/local/bin/claude"];
-    for c in candidates {
-        let p = PathBuf::from(c);
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-
-    if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let p = dir.join("claude");
+    if let Some(home) = crate::home_dir() {
+        #[cfg(windows)]
+        let home_candidates = [
+            home.join(".local").join("bin").join("claude.exe"),
+            home.join("AppData").join("Roaming").join("npm").join("claude.cmd"),
+            home.join("AppData").join("Roaming").join("npm").join("claude.exe"),
+        ];
+        #[cfg(not(windows))]
+        let home_candidates = [
+            home.join(".local").join("bin").join("claude"),
+            home.join(".npm-global").join("bin").join("claude"),
+        ];
+        for p in home_candidates {
             if p.is_file() {
                 return Some(p);
             }
         }
     }
 
-    None
+    #[cfg(not(windows))]
+    {
+        for c in ["/opt/homebrew/bin/claude", "/usr/local/bin/claude"] {
+            let p = PathBuf::from(c);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    let path_names = ["claude.exe", "claude.cmd", "claude.bat", "claude"];
+    #[cfg(not(windows))]
+    let path_names = ["claude"];
+
+    crate::find_binary_in_path(&path_names)
 }
 
 pub fn list_claude_sessions(limit: usize) -> Vec<ClaudeSessionInfo> {
-    let Ok(home) = std::env::var("HOME") else {
+    let Some(home) = crate::home_dir() else {
         return Vec::new();
     };
-    let hist_path = PathBuf::from(home).join(".claude").join("history.jsonl");
+    let hist_path = home.join(".claude").join("history.jsonl");
     let Ok(content) = std::fs::read_to_string(hist_path) else {
         return Vec::new();
     };

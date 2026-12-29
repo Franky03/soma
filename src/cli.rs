@@ -332,9 +332,5 @@ pub async fn run(cli: Cli) -> Result<()> {
 }
 
 fn default_db_path() -> PathBuf {
-    if let Ok(home) = std::env::var("HOME") {
-        PathBuf::from(home).join(".soma").join("pool.db")
-    } else {
-        PathBuf::from(".soma").join("pool.db")
-    }
+    crate::default_db_path()
 }
