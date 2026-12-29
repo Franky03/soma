@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent, type MouseEvent } from "react";
 import { AtSign, Filter, Globe, Hash, LogOut, Plug, Plus, Trash2, X } from "lucide-react";
-import { isDesktopApp } from "../api";
+import { isMacDesktop } from "../api";
 import type { Member, Pool, RemoteSpace } from "../types";
 import { AgentAvatar } from "./AgentAvatar";
 
@@ -145,7 +145,7 @@ export function Sidebar({
 
   return (
     <aside className="flex h-full w-[240px] shrink-0 flex-col border-r border-[#EBEAE6] bg-[#F7F7F5] select-none">
-      {isDesktopApp() && <div data-tauri-drag-region className="h-7 w-full shrink-0" />}
+      {isMacDesktop() && <div data-tauri-drag-region className="h-7 w-full shrink-0" />}
       <div
         data-tauri-drag-region
         className="flex h-11 items-center justify-between px-4"

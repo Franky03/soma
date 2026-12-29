@@ -22,6 +22,11 @@ export function isDesktopApp(): boolean {
   return isTauri;
 }
 
+export function isMacDesktop(): boolean {
+  if (!isTauri || typeof navigator === "undefined") return false;
+  return /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
+}
+
 async function request<T>(
   path: string,
   init?: RequestInit,

@@ -38,6 +38,36 @@ open -a /Applications/Soma.app
 
 ---
 
+## How to Install on Linux
+
+### Prerequisites
+- **Rust** (`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`)
+- **Node.js + pnpm**
+- **WebKitGTK / GTK3** (required by Tauri v2):
+  - **Ubuntu / Debian:**
+    ```bash
+    sudo apt update && sudo apt install -y build-essential pkg-config libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+    ```
+  - **Arch Linux:**
+    ```bash
+    sudo pacman -S --needed base-devel openssl gtk3 webkit2gtk-4.1 libappindicator-gtk3 librsvg
+    ```
+- *(Optional, for sharing Spaces over the internet)* **cloudflared**
+
+### Build and Install
+
+```bash
+git clone git@github.com:Franky03/soma.git ~/soma
+cd ~/soma/ui && pnpm install
+cd ~/soma && ./scripts/build-linux-app.sh
+```
+
+This builds the UI, compiles the native Linux desktop binary (`~/.local/bin/soma-desktop`), installs the `soma` CLI into `~/.cargo/bin/soma`, and registers **Soma** in your desktop application menu (`~/.local/share/applications/soma.desktop`).
+
+*(Headless / browser-only mode also works without GTK/WebKit: run `cd ~/soma/ui && pnpm build && cd ~/soma && cargo install --path . && soma serve` and open `http://127.0.0.1:7777`.)*
+
+---
+
 ## Connect Your Agents
 
 ### Codex (Native — recommended, zero "Thinking" in idle)
