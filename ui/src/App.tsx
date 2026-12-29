@@ -3,6 +3,8 @@ import {
   createPool,
   deletePool,
   deleteRemoteSpace,
+  deleteTask,
+  dispatchTask,
   getPoolDetail,
   listPools,
   listRemoteSpaces,
@@ -10,6 +12,7 @@ import {
   removeMember,
   subscribePoolEvents,
   updatePool,
+  updateTask,
 } from "./api";
 import { BoardView } from "./components/BoardView";
 import { Composer } from "./components/Composer";
@@ -20,7 +23,18 @@ import { MessageList } from "./components/MessageList";
 import { SettingsView } from "./components/SettingsView";
 import { ShareModal } from "./components/ShareModal";
 import { Sidebar } from "./components/Sidebar";
-import type { AgentStreamState, Member, Message, Pool, PoolEvent, RemoteSpace } from "./types";
+import { TasksView } from "./components/TasksView";
+import type {
+  AgentStreamState,
+  Member,
+  Message,
+  Pool,
+  PoolEvent,
+  RemoteSpace,
+  Task,
+  TaskPriority,
+  TaskStatus,
+} from "./types";
 
 export function App() {
   const [pools, setPools] = useState<Pool[]>([]);
@@ -30,6 +44,7 @@ export function App() {
   const [activePool, setActivePool] = useState<Pool | null>(null);
   const [members, setMembers] = useState<Member[]>([]);
   const [messages, setMessages] = useState<Message[]>([]);
+  const [tasks, setTasks] = useState<Task[]>([]);
   const [streams, setStreams] = useState<Record<string, AgentStreamState>>({});
   const [view, setView] = useState<PoolView>("chat");
   const [filterHandle, setFilterHandle] = useState<string | null>(null);
@@ -98,6 +113,7 @@ export function App() {
       setActivePool(detail.pool);
       setMembers(detail.members);
       setMessages(detail.messages);
+      setTasks(detail.tasks ?? []);
     });
 
     const unsubscribe = subscribePoolEvents(
@@ -128,6 +144,18 @@ export function App() {
           if (!activeRemote) {
             setPools((prev) => prev.map((p) => (p.slug === ev.pool.slug ? ev.pool : p)));
           }
+        } else if (ev.type === "task_created") {
+          setTasks((prev) =>
+            prev.some((t) => t.code === ev.task.code) ? prev : [...prev, ev.task]
+          );
+        } else if (ev.type === "task_updated") {
+          setTasks((prev) => {
+            const exists = prev.some((t) => t.code === ev.task.code);
+            if (!exists) return [...prev, ev.task];
+            return prev.map((t) => (t.code === ev.task.code ? ev.task : t));
+          });
+        } else if (ev.type === "task_deleted") {
+          setTasks((prev) => prev.filter((t) => t.code !== ev.code));
         } else if (ev.type === "agent_stream") {
           setStreams((prev) => {
             if (ev.done) {
@@ -265,7 +293,40 @@ export function App() {
     setFilterHandle((prev) => (prev === handle ? null : prev));
   };
 
+  const handleUpdateTask = async (
+    code: string,
+    patch: {
+      status?: TaskStatus;
+      priority?: TaskPriority;
+      assignee_handle?: string;
+      blocked_reason?: string;
+    }
+  ) => {
+    if (!activeSlug) return;
+    const { task } = await updateTask(
+      activeSlug,
+      code,
+      { ...patch, actor_handle: myHandle },
+      activeRemote
+    );
+    setTasks((prev) => prev.map((t) => (t.code === task.code ? task : t)));
+  };
+
+  const handleDispatchTask = async (code: string) => {
+    if (!activeSlug) return;
+    const task = await dispatchTask(activeSlug, code, activeRemote);
+    setTasks((prev) => prev.map((t) => (t.code === task.code ? task : t)));
+  };
+
+  const handleDeleteTask = async (code: string) => {
+    if (!activeSlug) return;
+    await deleteTask(activeSlug, code, activeRemote);
+    setTasks((prev) => prev.filter((t) => t.code !== code));
+  };
+
   const canEditBoard = !activeRemote || Boolean(activePool?.guest_can_edit_board);
+  const openTaskCount = tasks.filter((t) => t.status !== "done").length;
+  const blockedTaskCount = tasks.filter((t) => t.status === "blocked").length;
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-white text-[#37352F]">
@@ -299,6 +360,8 @@ export function App() {
               remoteSpace={activeRemote}
               view={view}
               agentCount={members.filter((m) => m.kind !== "human" && m.handle !== "you").length}
+              openTaskCount={openTaskCount}
+              blockedTaskCount={blockedTaskCount}
               filterHandle={filterHandle}
               onChangeView={setView}
               onClearFilter={() => setFilterHandle(null)}
@@ -323,6 +386,16 @@ export function App() {
                   onSend={handleSend}
                 />
               </>
+            )}
+            {view === "tasks" && (
+              <TasksView
+                tasks={tasks}
+                members={members}
+                myHandle={myHandle}
+                onUpdateTask={handleUpdateTask}
+                onDispatchTask={handleDispatchTask}
+                onDeleteTask={handleDeleteTask}
+              />
             )}
             {view === "board" && (
               <BoardView

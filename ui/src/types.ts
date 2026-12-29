@@ -81,11 +81,33 @@ export interface AgentStreamState {
   startedAt: number;
 }
 
+export type TaskStatus = "todo" | "in_progress" | "blocked" | "done";
+export type TaskPriority = "low" | "medium" | "high" | "urgent";
+
+export interface Task {
+  id: number;
+  pool_id: number;
+  code: string;
+  title: string;
+  description: string;
+  status: TaskStatus;
+  priority: TaskPriority;
+  assignee_handle: string;
+  creator_handle: string;
+  blocked_reason: string;
+  blocked_by: string[];
+  created_at: string;
+  updated_at: string;
+}
+
 export type PoolEvent =
   | { type: "message_created"; message: Message }
   | { type: "member_updated"; member: Member }
   | { type: "member_removed"; handle: string }
   | { type: "pool_updated"; pool: Pool }
+  | { type: "task_created"; task: Task }
+  | { type: "task_updated"; task: Task }
+  | { type: "task_deleted"; code: string }
   | {
       type: "hop_limit_reached";
       pool_slug: string;
@@ -105,4 +127,5 @@ export interface PoolDetail {
   pool: Pool;
   members: Member[];
   messages: Message[];
+  tasks: Task[];
 }

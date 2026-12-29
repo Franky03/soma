@@ -2,8 +2,10 @@ use axum::{Json, extract::State, http::StatusCode, response::IntoResponse};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use crate::models::{PostMessageRequest, WaitResponse};
-use crate::server::{AppState, post_message_core, wait_for_messages};
+use crate::models::{CreateTaskRequest, PostMessageRequest, UpdateTaskRequest, WaitResponse};
+use crate::server::{
+    AppState, create_task_core, post_message_core, update_task_core, wait_for_messages,
+};
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
 
@@ -120,6 +122,13 @@ async fn handle_mcp_request_in_process(state: &AppState, req: Value) -> Option<V
         })),
         Err((code, msg)) => Some(rpc_error(id, code, msg)),
     }
+}
+
+fn opt_str(args: &Value, key: &str) -> Option<String> {
+    args.get(key)
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .filter(|s| !s.trim().is_empty())
 }
 
 async fn handle_tool_call(state: &AppState, params: Value) -> Result<Value, (i64, String)> {
@@ -356,6 +365,79 @@ async fn handle_tool_call(state: &AppState, params: Value) -> Result<Value, (i64
                 Err(e) => Ok(tool_err(e.to_string())),
             }
         }
+        "task_list" => {
+            let pool = req_str(&args, "pool")?;
+            let assignee = opt_str(&args, "assignee");
+            let status = opt_str(&args, "status");
+            match state
+                .db
+                .list_tasks(&pool, assignee.as_deref(), status.as_deref())
+            {
+                Ok(tasks) => Ok(tool_ok(json!({ "tasks": tasks }))),
+                Err(e) => Ok(tool_err(e.to_string())),
+            }
+        }
+        "task_create" => {
+            let pool = req_str(&args, "pool")?;
+            let title = req_str(&args, "title")?;
+            let assignee_handle = req_str(&args, "assignee")?;
+            let creator_handle = req_str(&args, "creator")?;
+            let description = opt_str(&args, "description");
+            let priority = opt_str(&args, "priority");
+            let status = opt_str(&args, "status");
+            let blocked_reason = opt_str(&args, "blocked_reason");
+            let blocked_by = args.get("blocked_by").and_then(|v| v.as_array()).map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                    .collect()
+            });
+            let req = CreateTaskRequest {
+                title,
+                description,
+                assignee_handle,
+                creator_handle,
+                status,
+                priority,
+                blocked_reason,
+                blocked_by,
+            };
+            match create_task_core(state, &pool, req) {
+                Ok(task) => Ok(tool_ok(json!({ "task": task }))),
+                Err(e) => Ok(tool_err(e.to_string())),
+            }
+        }
+        "task_update" => {
+            let pool = req_str(&args, "pool")?;
+            let code = req_str(&args, "code")?;
+            let actor_handle = opt_str(&args, "actor");
+            let title = opt_str(&args, "title");
+            let description = opt_str(&args, "description");
+            let status = opt_str(&args, "status");
+            let priority = opt_str(&args, "priority");
+            let assignee_handle = opt_str(&args, "assignee");
+            let blocked_reason = opt_str(&args, "blocked_reason");
+            let blocked_by = args.get("blocked_by").and_then(|v| v.as_array()).map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                    .collect()
+            });
+            let req = UpdateTaskRequest {
+                actor_handle,
+                title,
+                description,
+                status,
+                priority,
+                assignee_handle,
+                blocked_reason,
+                blocked_by,
+            };
+            match update_task_core(state, &pool, &code, req) {
+                Ok((task, unblocked)) => {
+                    Ok(tool_ok(json!({ "task": task, "unblocked": unblocked })))
+                }
+                Err(e) => Ok(tool_err(e.to_string())),
+            }
+        }
         unknown => Err((-32602, format!("unknown tool '{}'", unknown))),
     }
 }
@@ -525,6 +607,64 @@ fn tool_definitions() -> Value {
                     "content": { "type": "string", "description": "Full updated Markdown content of the shared Blackboard" }
                 },
                 "required": ["pool", "content"]
+            }
+        },
+        {
+            "name": "task_list",
+            "description": "List tasks in a Space, optionally filtered by assignee handle or status (todo, in_progress, blocked, done).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pool": { "type": "string" },
+                    "assignee": { "type": "string" },
+                    "status": { "type": "string", "enum": ["todo", "in_progress", "blocked", "done"] }
+                },
+                "required": ["pool"]
+            }
+        },
+        {
+            "name": "task_create",
+            "description": "Create a new task assigned to a responsible agent (or 'you' for the human) in a Space. Supports blocked_by dependencies (e.g. ['T-1']) which automatically block the task until those dependencies are done.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pool": { "type": "string" },
+                    "creator": { "type": "string", "description": "Your own handle" },
+                    "assignee": { "type": "string", "description": "Responsible agent handle (or 'you' for the human)" },
+                    "title": { "type": "string" },
+                    "description": { "type": "string" },
+                    "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
+                    "blocked_by": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Task codes this task depends on (e.g. ['T-1'])"
+                    },
+                    "blocked_reason": { "type": "string" }
+                },
+                "required": ["pool", "creator", "assignee", "title"]
+            }
+        },
+        {
+            "name": "task_update",
+            "description": "Update a task's status (todo, in_progress, blocked, done), assignee, priority, description, blocked_reason, or blocked_by. Marking a task done automatically unblocks dependent tasks and auto-picks up the next queued task.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pool": { "type": "string" },
+                    "code": { "type": "string", "description": "Task code such as T-1" },
+                    "actor": { "type": "string", "description": "Your own handle" },
+                    "status": { "type": "string", "enum": ["todo", "in_progress", "blocked", "done"] },
+                    "title": { "type": "string" },
+                    "description": { "type": "string" },
+                    "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
+                    "assignee": { "type": "string" },
+                    "blocked_reason": { "type": "string" },
+                    "blocked_by": {
+                        "type": "array",
+                        "items": { "type": "string" }
+                    }
+                },
+                "required": ["pool", "code"]
             }
         }
     ])

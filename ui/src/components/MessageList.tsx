@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowRight, Check, Copy, FileCode2, Plug } from "lucide-react";
+import { ArrowRight, Check, CheckCircle2, Copy, FileCode2, Play, Plug } from "lucide-react";
 import type { AgentStreamState, Message } from "../types";
 import { AgentAvatar } from "./AgentAvatar";
 import { MarkdownBody } from "./MarkdownBody";
@@ -127,6 +127,36 @@ export function MessageList({
     <div className="flex-1 overflow-y-auto">
       <div className="mx-auto max-w-[780px] px-7 py-6">
         {visible.map((msg) => {
+          if (msg.intent === "task_event" || msg.intent === "task_dispatch") {
+            const isDispatch = msg.intent === "task_dispatch";
+            const summary = isDispatch
+              ? msg.body.split("\n")[0].replace(/\*\*/g, "")
+              : msg.body;
+            return (
+              <div
+                key={msg.id}
+                className="flex items-center justify-between gap-3 border-b border-[#F5F5F3] py-2 text-[12px] text-[#787774] last:border-b-0"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  {isDispatch ? (
+                    <Play className="h-3 w-3 shrink-0 text-[#5F5E5B]" strokeWidth={2} />
+                  ) : (
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#9B9A97]" strokeWidth={1.85} />
+                  )}
+                  <span className="truncate">
+                    <span className="font-mono text-[11.5px] font-medium text-[#5F5E5B]">
+                      @{msg.sender_handle}
+                    </span>{" "}
+                    <span className="text-[#787774]">{summary}</span>
+                  </span>
+                </div>
+                <time className="shrink-0 font-mono text-[10.5px] text-[#B4B3AF] tabular-nums">
+                  {formatTime(msg.created_at)}
+                </time>
+              </div>
+            );
+          }
+
           const isHuman = msg.sender_handle === myHandle || msg.sender_handle === "you";
           const isCopied = copiedId === msg.id;
           return (

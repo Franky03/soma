@@ -8,6 +8,9 @@ import type {
   PoolEvent,
   RemoteSpace,
   ShareSpaceInfo,
+  Task,
+  TaskPriority,
+  TaskStatus,
 } from "./types";
 
 const isTauri =
@@ -145,6 +148,60 @@ export async function deleteRemoteSpace(id: number): Promise<void> {
   await request<{ deleted: boolean }>(`/api/remote-spaces/${id}`, {
     method: "DELETE",
   });
+}
+
+export async function updateTask(
+  slug: string,
+  code: string,
+  patch: {
+    actor_handle?: string;
+    title?: string;
+    description?: string;
+    status?: TaskStatus;
+    priority?: TaskPriority;
+    assignee_handle?: string;
+    blocked_reason?: string;
+    blocked_by?: string[];
+  },
+  remote?: RemoteSpace | null
+): Promise<{ task: Task; unblocked: Task[] }> {
+  return request<{ task: Task; unblocked: Task[] }>(
+    `/api/pools/${encodeURIComponent(slug)}/tasks/${encodeURIComponent(code)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    },
+    remote
+  );
+}
+
+export async function deleteTask(
+  slug: string,
+  code: string,
+  remote?: RemoteSpace | null
+): Promise<void> {
+  await request<{ deleted: boolean }>(
+    `/api/pools/${encodeURIComponent(slug)}/tasks/${encodeURIComponent(code)}`,
+    {
+      method: "DELETE",
+    },
+    remote
+  );
+}
+
+export async function dispatchTask(
+  slug: string,
+  code: string,
+  remote?: RemoteSpace | null
+): Promise<Task> {
+  const data = await request<{ task: Task }>(
+    `/api/pools/${encodeURIComponent(slug)}/tasks/${encodeURIComponent(code)}/dispatch`,
+    {
+      method: "POST",
+    },
+    remote
+  );
+  return data.task;
 }
 
 export async function joinSpaceAsHuman(remote: RemoteSpace): Promise<void> {

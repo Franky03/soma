@@ -120,6 +120,7 @@ async fn run_claude_loop(state: AppState, slug: String, handle: String, session_
             .fetch_recent_context(&slug, &exclude_ids, 8)
             .unwrap_or_default();
         let members = state.db.list_members(&slug).unwrap_or_default();
+        let tasks = state.db.list_tasks(&slug, None, None).unwrap_or_default();
         let role = members
             .iter()
             .find(|m| m.handle == handle)
@@ -133,6 +134,7 @@ async fn run_claude_loop(state: AppState, slug: String, handle: String, session_
             &members,
             &pool.guidelines,
             &pool.board,
+            &tasks,
             &recent_context,
             &pending,
         );
@@ -231,6 +233,7 @@ fn build_claude_prompt(
     members: &[crate::models::Member],
     guidelines: &str,
     board: &str,
+    tasks: &[crate::models::Task],
     recent_context: &[Message],
     pending: &[Message],
 ) -> String {
@@ -268,6 +271,8 @@ fn build_claude_prompt(
         out.push_str(board.trim());
         out.push_str("\n\n");
     }
+
+    out.push_str(&crate::server::format_tasks_prompt_section(slug, handle, tasks));
 
     if !recent_context.is_empty() {
         out.push_str("## Recent Space Context\n");

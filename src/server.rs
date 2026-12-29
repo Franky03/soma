@@ -26,9 +26,10 @@ use crate::db::{Database, sanitize_handle};
 use crate::hub::Hub;
 use crate::mcp;
 use crate::models::{
-    AttachRemoteCodexRequest, CreatePoolRequest, CreateRemoteSpaceRequest, JoinPoolRequest,
-    MessagesQuery, Pool, PoolDetailResponse, PoolEvent, PostMessageRequest, PublishStreamRequest,
-    ShareSpaceRequest, ShareSpaceResponse, TokenQuery, UpdatePoolRequest, WaitQuery, WaitResponse,
+    AttachRemoteCodexRequest, CreatePoolRequest, CreateRemoteSpaceRequest, CreateTaskRequest,
+    JoinPoolRequest, MessagesQuery, Pool, PoolDetailResponse, PoolEvent, PostMessageRequest,
+    PublishStreamRequest, ShareSpaceRequest, ShareSpaceResponse, Task, TaskListQuery, TokenQuery,
+    UpdatePoolRequest, UpdateTaskRequest, WaitQuery, WaitResponse,
 };
 use crate::remote::RemoteWorkerManager;
 use crate::tunnel::TunnelManager;
@@ -70,6 +71,15 @@ pub fn build_router(state: AppState) -> Router {
             "/api/pools/{slug}/messages",
             get(list_messages).post(post_message),
         )
+        .route(
+            "/api/pools/{slug}/tasks",
+            get(list_tasks).post(create_task),
+        )
+        .route(
+            "/api/pools/{slug}/tasks/{code}",
+            axum::routing::patch(update_task).delete(delete_task),
+        )
+        .route("/api/pools/{slug}/tasks/{code}/dispatch", post(dispatch_task))
         .route("/api/pools/{slug}/stream", post(publish_stream))
         .route("/api/pools/{slug}/wait", get(wait_handler))
         .route("/api/pools/{slug}/events", get(events_sse))
@@ -256,12 +266,17 @@ async fn get_pool(
         Ok(m) => m,
         Err(err) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
     };
+    let tasks = match state.db.list_tasks(&slug, None, None) {
+        Ok(t) => t,
+        Err(err) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    };
     (
         StatusCode::OK,
         Json(PoolDetailResponse {
             pool,
             members,
             messages,
+            tasks,
         }),
     )
         .into_response()
@@ -604,6 +619,355 @@ async fn post_message(
             .into_response(),
         Err(err) => err_response(StatusCode::BAD_REQUEST, err.to_string()),
     }
+}
+
+async fn list_tasks(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(slug): Path<String>,
+    Query(q): Query<TaskListQuery>,
+) -> impl IntoResponse {
+    if let Err((status, msg)) = authorize_space_access(&state, &headers, q.token.as_deref(), &slug) {
+        return err_response(status, msg);
+    }
+    match state
+        .db
+        .list_tasks(&slug, q.assignee.as_deref(), q.status.as_deref())
+    {
+        Ok(tasks) => (StatusCode::OK, Json(json!({ "tasks": tasks }))).into_response(),
+        Err(err) => err_response(StatusCode::NOT_FOUND, err.to_string()),
+    }
+}
+
+async fn create_task(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(slug): Path<String>,
+    Query(q): Query<TokenQuery>,
+    Json(req): Json<CreateTaskRequest>,
+) -> impl IntoResponse {
+    if let Err((status, msg)) = authorize_space_access(&state, &headers, q.token.as_deref(), &slug) {
+        return err_response(status, msg);
+    }
+    match create_task_core(&state, &slug, req) {
+        Ok(task) => (StatusCode::CREATED, Json(json!({ "task": task }))).into_response(),
+        Err(err) => err_response(StatusCode::BAD_REQUEST, err.to_string()),
+    }
+}
+
+async fn update_task(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((slug, code)): Path<(String, String)>,
+    Query(q): Query<TokenQuery>,
+    Json(req): Json<UpdateTaskRequest>,
+) -> impl IntoResponse {
+    if let Err((status, msg)) = authorize_space_access(&state, &headers, q.token.as_deref(), &slug) {
+        return err_response(status, msg);
+    }
+    match update_task_core(&state, &slug, &code, req) {
+        Ok((task, unblocked)) => (
+            StatusCode::OK,
+            Json(json!({ "task": task, "unblocked": unblocked })),
+        )
+            .into_response(),
+        Err(err) => err_response(StatusCode::BAD_REQUEST, err.to_string()),
+    }
+}
+
+async fn delete_task(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((slug, code)): Path<(String, String)>,
+    Query(q): Query<TokenQuery>,
+) -> impl IntoResponse {
+    if let Err((status, msg)) = authorize_space_access(&state, &headers, q.token.as_deref(), &slug) {
+        return err_response(status, msg);
+    }
+    let norm_code = crate::db::normalize_task_code(&code);
+    match state.db.delete_task(&slug, &norm_code) {
+        Ok(true) => {
+            state.hub.publish(
+                &slug,
+                PoolEvent::TaskDeleted {
+                    code: norm_code,
+                },
+            );
+            (StatusCode::OK, Json(json!({ "deleted": true }))).into_response()
+        }
+        Ok(false) => err_response(StatusCode::NOT_FOUND, format!("task '{}' not found", code)),
+        Err(err) => err_response(StatusCode::BAD_REQUEST, err.to_string()),
+    }
+}
+
+async fn dispatch_task(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((slug, code)): Path<(String, String)>,
+    Query(q): Query<TokenQuery>,
+) -> impl IntoResponse {
+    if let Err((status, msg)) = authorize_space_access(&state, &headers, q.token.as_deref(), &slug) {
+        return err_response(status, msg);
+    }
+    match dispatch_task_core(&state, &slug, &code, "you") {
+        Ok(task) => (StatusCode::OK, Json(json!({ "task": task }))).into_response(),
+        Err(err) => err_response(StatusCode::BAD_REQUEST, err.to_string()),
+    }
+}
+
+fn post_task_activity_core(
+    state: &AppState,
+    slug: &str,
+    actor_handle: &str,
+    recipients: Vec<String>,
+    body: &str,
+) {
+    if let Ok(message) = state
+        .db
+        .post_task_activity(slug, actor_handle, recipients, body)
+    {
+        state.hub.publish(slug, PoolEvent::MessageCreated { message });
+    }
+}
+
+pub fn create_task_core(
+    state: &AppState,
+    slug: &str,
+    req: CreateTaskRequest,
+) -> anyhow::Result<Task> {
+    let task = state.db.create_task(slug, req)?;
+    state
+        .hub
+        .publish(slug, PoolEvent::TaskCreated { task: task.clone() });
+
+    let line = if task.status == "blocked" && !task.blocked_reason.is_empty() {
+        format!(
+            "{} created for @{} (blocked: {}) — {}",
+            task.code, task.assignee_handle, task.blocked_reason, task.title
+        )
+    } else {
+        format!(
+            "{} created for @{} — {}",
+            task.code, task.assignee_handle, task.title
+        )
+    };
+    post_task_activity_core(
+        state,
+        slug,
+        &task.creator_handle,
+        vec![task.assignee_handle.clone()],
+        &line,
+    );
+
+    if task.status == "todo" {
+        if let Some(picked) = maybe_auto_pickup_for_agent(state, slug, &task.assignee_handle) {
+            if picked.code == task.code {
+                return Ok(picked);
+            }
+        }
+    }
+
+    Ok(task)
+}
+
+pub fn update_task_core(
+    state: &AppState,
+    slug: &str,
+    code: &str,
+    req: UpdateTaskRequest,
+) -> anyhow::Result<(Task, Vec<Task>)> {
+    let actor = req
+        .actor_handle
+        .clone()
+        .unwrap_or_default();
+    let (updated, status_changed_from, unblocked) = state.db.update_task(slug, code, req)?;
+    state.hub.publish(
+        slug,
+        PoolEvent::TaskUpdated {
+            task: updated.clone(),
+        },
+    );
+
+    let actor_handle = if actor.trim().is_empty() {
+        updated.assignee_handle.clone()
+    } else {
+        sanitize_handle(&actor)
+    };
+
+    if status_changed_from.is_some() {
+        let line = match updated.status.as_str() {
+            "done" => format!("{} moved to Done — {}", updated.code, updated.title),
+            "in_progress" => format!("{} moved to In Progress — {}", updated.code, updated.title),
+            "blocked" => {
+                if updated.blocked_reason.is_empty() {
+                    format!("{} moved to Blocked — {}", updated.code, updated.title)
+                } else {
+                    format!(
+                        "{} blocked ({}) — {}",
+                        updated.code, updated.blocked_reason, updated.title
+                    )
+                }
+            }
+            _ => format!("{} moved to To-Do — {}", updated.code, updated.title),
+        };
+        post_task_activity_core(
+            state,
+            slug,
+            &actor_handle,
+            vec![updated.assignee_handle.clone()],
+            &line,
+        );
+    }
+
+    let mut unblocked_out = Vec::new();
+    for dep in unblocked {
+        state.hub.publish(
+            slug,
+            PoolEvent::TaskUpdated { task: dep.clone() },
+        );
+        let line = format!(
+            "{} unblocked ({} done) — {}",
+            dep.code, updated.code, dep.title
+        );
+        post_task_activity_core(
+            state,
+            slug,
+            &actor_handle,
+            vec![dep.assignee_handle.clone()],
+            &line,
+        );
+        if let Some(picked) = maybe_auto_pickup_for_agent(state, slug, &dep.assignee_handle) {
+            if picked.code == dep.code {
+                unblocked_out.push(picked);
+                continue;
+            }
+        }
+        unblocked_out.push(dep);
+    }
+
+    if updated.status == "done" && status_changed_from.as_deref() != Some("done") {
+        let _ = maybe_auto_pickup_for_agent(state, slug, &updated.assignee_handle);
+    }
+
+    Ok((updated, unblocked_out))
+}
+
+pub fn dispatch_task_core(
+    state: &AppState,
+    slug: &str,
+    code: &str,
+    actor: &str,
+) -> anyhow::Result<Task> {
+    let mut task = state
+        .db
+        .get_task_by_code(slug, code)?
+        .ok_or_else(|| anyhow::anyhow!("task '{}' not found", code))?;
+
+    if task.status == "todo" {
+        let (updated, _, _) = state.db.update_task(
+            slug,
+            &task.code,
+            UpdateTaskRequest {
+                actor_handle: Some(actor.to_string()),
+                title: None,
+                description: None,
+                status: Some("in_progress".to_string()),
+                priority: None,
+                assignee_handle: None,
+                blocked_reason: None,
+                blocked_by: None,
+            },
+        )?;
+        state.hub.publish(
+            slug,
+            PoolEvent::TaskUpdated {
+                task: updated.clone(),
+            },
+        );
+        task = updated;
+    }
+
+    let mut body = format!(
+        "Task {} assigned to @{}: **{}** (priority: {})",
+        task.code, task.assignee_handle, task.title, task.priority
+    );
+    if !task.description.is_empty() {
+        body.push_str(&format!("\n\n{}", task.description));
+    }
+    body.push_str(&format!(
+        "\n\nUpdate status via `soma task update --pool {} {} --status done` (or `--status blocked --blocked-reason \"...\"`) when finished or blocked.",
+        slug, task.code
+    ));
+
+    let req = PostMessageRequest {
+        sender_handle: actor.to_string(),
+        recipients: Some(vec![task.assignee_handle.clone()]),
+        intent: Some("task_dispatch".to_string()),
+        artifacts: None,
+        body,
+        reply_to_id: None,
+    };
+    let _ = post_message_core(state, slug, req);
+
+    Ok(task)
+}
+
+fn maybe_auto_pickup_for_agent(state: &AppState, slug: &str, assignee_handle: &str) -> Option<Task> {
+    let pool = state.db.get_pool(slug).ok()??;
+    if pool.status == "paused" {
+        return None;
+    }
+    if pool.hop_limit_enabled && pool.current_hops >= pool.max_auto_hops {
+        return None;
+    }
+    if state.db.is_human_member(slug, assignee_handle).unwrap_or(true) {
+        return None;
+    }
+    let next_task = state
+        .db
+        .next_auto_pickup_task(slug, assignee_handle)
+        .ok()??;
+    dispatch_task_core(state, slug, &next_task.code, "soma").ok()
+}
+
+pub fn format_tasks_prompt_section(slug: &str, handle: &str, tasks: &[Task]) -> String {
+    let mut out = String::new();
+    out.push_str("## Space Tasks (Linear-style Tracker)\n");
+    out.push_str(&format!(
+        "Agents own creating and updating tasks for this Space (including creating tasks assigned to `@you` when human action is required).\n\
+         - Create task: `soma task create --pool {slug} --creator {handle} --assignee <handle> --priority <low|medium|high|urgent> [--blocked-by T-1,T-2] [--description \"...\"] \"<title>\"` (or MCP `task_create`).\n\
+         - Update task: `soma task update --pool {slug} <T-N> --actor {handle} --status <todo|in_progress|blocked|done> [--blocked-reason \"...\"]` (or MCP `task_update`).\n\
+         - When starting a task move it to `in_progress`; when finished move it to `done` (dependent tasks auto-unblock and your next `todo` auto-starts); if stuck move it to `blocked` with a clear reason.\n\n"
+    ));
+
+    if tasks.is_empty() {
+        out.push_str("_No tasks yet in this Space._\n\n");
+        return out;
+    }
+
+    for t in tasks.iter().filter(|t| t.status != "done") {
+        let mine = if t.assignee_handle == handle { " [YOURS]" } else { "" };
+        let deps = if t.blocked_by.is_empty() {
+            String::new()
+        } else {
+            format!(" | blocked_by: {}", t.blocked_by.join(", "))
+        };
+        let reason = if t.status == "blocked" && !t.blocked_reason.is_empty() {
+            format!(" | reason: {}", t.blocked_reason)
+        } else {
+            String::new()
+        };
+        out.push_str(&format!(
+            "- {} [{} | {}] @{} — {}{}{}{}\n",
+            t.code, t.status, t.priority, t.assignee_handle, t.title, mine, deps, reason
+        ));
+    }
+    let done_count = tasks.iter().filter(|t| t.status == "done").count();
+    if done_count > 0 {
+        out.push_str(&format!("_({} completed tasks hidden)_\n", done_count));
+    }
+    out.push('\n');
+    out
 }
 
 async fn publish_stream(

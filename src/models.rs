@@ -73,6 +73,23 @@ pub struct Message {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Task {
+    pub id: i64,
+    pub pool_id: i64,
+    pub code: String,
+    pub title: String,
+    pub description: String,
+    pub status: String,
+    pub priority: String,
+    pub assignee_handle: String,
+    pub creator_handle: String,
+    pub blocked_reason: String,
+    pub blocked_by: Vec<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PoolEvent {
     MessageCreated {
@@ -86,6 +103,15 @@ pub enum PoolEvent {
     },
     PoolUpdated {
         pool: Pool,
+    },
+    TaskCreated {
+        task: Task,
+    },
+    TaskUpdated {
+        task: Task,
+    },
+    TaskDeleted {
+        code: String,
     },
     HopLimitReached {
         pool_slug: String,
@@ -213,9 +239,41 @@ pub struct WaitResponse {
     pub messages: Vec<Message>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct CreateTaskRequest {
+    pub title: String,
+    pub description: Option<String>,
+    pub assignee_handle: String,
+    pub creator_handle: String,
+    pub status: Option<String>,
+    pub priority: Option<String>,
+    pub blocked_reason: Option<String>,
+    pub blocked_by: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateTaskRequest {
+    pub actor_handle: Option<String>,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub status: Option<String>,
+    pub priority: Option<String>,
+    pub assignee_handle: Option<String>,
+    pub blocked_reason: Option<String>,
+    pub blocked_by: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TaskListQuery {
+    pub assignee: Option<String>,
+    pub status: Option<String>,
+    pub token: Option<String>,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct PoolDetailResponse {
     pub pool: Pool,
     pub members: Vec<Member>,
     pub messages: Vec<Message>,
+    pub tasks: Vec<Task>,
 }

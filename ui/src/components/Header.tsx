@@ -2,6 +2,7 @@ import {
   FileText,
   Globe,
   Hash,
+  Kanban,
   MessageSquare,
   Pause,
   Play,
@@ -11,13 +12,15 @@ import {
 } from "lucide-react";
 import type { Pool, RemoteSpace } from "../types";
 
-export type PoolView = "chat" | "board" | "settings";
+export type PoolView = "chat" | "tasks" | "board" | "settings";
 
 interface HeaderProps {
   pool: Pool;
   remoteSpace: RemoteSpace | null;
   view: PoolView;
   agentCount: number;
+  openTaskCount: number;
+  blockedTaskCount: number;
   filterHandle: string | null;
   onChangeView: (view: PoolView) => void;
   onClearFilter: () => void;
@@ -31,6 +34,8 @@ export function Header({
   remoteSpace,
   view,
   agentCount,
+  openTaskCount,
+  blockedTaskCount,
   filterHandle,
   onChangeView,
   onClearFilter,
@@ -45,10 +50,12 @@ export function Header({
   const tabs = isRemote
     ? ([
         { id: "chat", label: "Chat", Icon: MessageSquare },
+        { id: "tasks", label: "Tasks", Icon: Kanban },
         { id: "board", label: "Board", Icon: FileText },
       ] as const)
     : ([
         { id: "chat", label: "Chat", Icon: MessageSquare },
+        { id: "tasks", label: "Tasks", Icon: Kanban },
         { id: "board", label: "Board", Icon: FileText },
         { id: "settings", label: "Settings", Icon: SlidersHorizontal },
       ] as const);
@@ -110,6 +117,17 @@ export function Header({
                 >
                   <Icon className="h-3.5 w-3.5" strokeWidth={1.75} />
                   <span>{label}</span>
+                  {id === "tasks" && openTaskCount > 0 && (
+                    <span
+                      className={`ml-0.5 inline-flex items-center gap-1 rounded-full px-1.5 py-0.2 font-mono text-[10px] tabular-nums ${
+                        blockedTaskCount > 0
+                          ? "bg-[#FDF0EF] text-[#B5433E]"
+                          : "bg-[#EFEFED] text-[#5F5E5B]"
+                      }`}
+                    >
+                      {openTaskCount}
+                    </span>
+                  )}
                 </button>
               );
             })}

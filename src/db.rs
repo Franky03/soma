@@ -6,7 +6,7 @@ use anyhow::{Context, Result, anyhow};
 use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::models::{Member, Message, Pool, RemoteSpace};
+use crate::models::{CreateTaskRequest, Member, Message, Pool, RemoteSpace, Task, UpdateTaskRequest};
 
 pub const DEFAULT_GUIDELINES: &str = r#"Soma is the shared workspace that replaces copy-pasting between chats. Follow these rules on every reply:
 1. **Mirror your full output:** Put your COMPLETE, detailed response in `body` — the exact explanation, results, findings, code/test output, changed file paths, and conclusions you would give the user in your own chat. NEVER leave the real answer only in your local chat and send a terse summary or one-liner to Soma.
@@ -112,6 +112,26 @@ impl Database {
             );
 
             CREATE INDEX IF NOT EXISTS idx_messages_pool_id ON messages(pool_id, id);
+
+            CREATE TABLE IF NOT EXISTS tasks (
+                id               INTEGER PRIMARY KEY AUTOINCREMENT,
+                pool_id          INTEGER NOT NULL REFERENCES pools(id) ON DELETE CASCADE,
+                seq              INTEGER NOT NULL,
+                code             TEXT NOT NULL,
+                title            TEXT NOT NULL,
+                description      TEXT NOT NULL DEFAULT '',
+                status           TEXT NOT NULL DEFAULT 'todo',
+                priority         TEXT NOT NULL DEFAULT 'medium',
+                assignee_handle  TEXT NOT NULL DEFAULT '',
+                creator_handle   TEXT NOT NULL DEFAULT '',
+                blocked_reason   TEXT NOT NULL DEFAULT '',
+                blocked_by_json  TEXT NOT NULL DEFAULT '[]',
+                created_at       TEXT NOT NULL,
+                updated_at       TEXT NOT NULL,
+                UNIQUE(pool_id, code)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_tasks_pool_status ON tasks(pool_id, status, seq);
             "#,
         )?;
         let _ = conn.execute(
@@ -847,6 +867,421 @@ impl Database {
         out.reverse();
         Ok(out)
     }
+
+    pub fn post_task_activity(
+        &self,
+        slug: &str,
+        actor_handle: &str,
+        recipients: Vec<String>,
+        body: &str,
+    ) -> Result<Message> {
+        let pool = self
+            .get_pool(slug)?
+            .ok_or_else(|| anyhow!("pool '{}' not found", slug))?;
+        let sender = sanitize_handle(actor_handle);
+        let sender = if sender.is_empty() {
+            "soma".to_string()
+        } else {
+            sender
+        };
+        let recs = if recipients.is_empty() {
+            vec!["all".to_string()]
+        } else {
+            recipients
+                .into_iter()
+                .map(|r| sanitize_handle(&r))
+                .filter(|r| !r.is_empty())
+                .collect()
+        };
+        let recs_json = serde_json::to_string(&recs)?;
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO messages (pool_id, sender_handle, recipients_json, intent, artifacts_json, body, hop_count, reply_to_id, created_at)
+             VALUES (?1, ?2, ?3, 'task_event', '[]', ?4, 0, NULL, ?5)",
+            params![pool.id, sender, recs_json, body.trim(), now],
+        )?;
+        let id = conn.last_insert_rowid();
+        Ok(Message {
+            id,
+            pool_id: pool.id,
+            sender_handle: sender,
+            recipients: recs,
+            intent: "task_event".to_string(),
+            artifacts: Vec::new(),
+            body: body.trim().to_string(),
+            hop_count: 0,
+            reply_to_id: None,
+            created_at: now,
+        })
+    }
+
+    pub fn list_tasks(
+        &self,
+        slug: &str,
+        assignee_filter: Option<&str>,
+        status_filter: Option<&str>,
+    ) -> Result<Vec<Task>> {
+        let pool = self
+            .get_pool(slug)?
+            .ok_or_else(|| anyhow!("pool '{}' not found", slug))?;
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, pool_id, code, title, description, status, priority, assignee_handle, creator_handle, blocked_reason, blocked_by_json, created_at, updated_at
+             FROM tasks WHERE pool_id = ?1 ORDER BY seq ASC",
+        )?;
+        let rows = stmt.query_map(params![pool.id], row_to_task)?;
+        let assignee_clean = assignee_filter.map(sanitize_handle).filter(|s| !s.is_empty());
+        let status_clean = status_filter.map(sanitize_task_status).filter(|s| !s.is_empty());
+        let mut out = Vec::new();
+        for r in rows {
+            let t = r?;
+            if let Some(ref a) = assignee_clean {
+                if &t.assignee_handle != a {
+                    continue;
+                }
+            }
+            if let Some(ref st) = status_clean {
+                if &t.status != st {
+                    continue;
+                }
+            }
+            out.push(t);
+        }
+        Ok(out)
+    }
+
+    pub fn get_task_by_code(&self, slug: &str, raw_code: &str) -> Result<Option<Task>> {
+        let pool = self
+            .get_pool(slug)?
+            .ok_or_else(|| anyhow!("pool '{}' not found", slug))?;
+        let code = normalize_task_code(raw_code);
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT id, pool_id, code, title, description, status, priority, assignee_handle, creator_handle, blocked_reason, blocked_by_json, created_at, updated_at
+             FROM tasks WHERE pool_id = ?1 AND code = ?2",
+            params![pool.id, code],
+            row_to_task,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn create_task(&self, slug: &str, req: CreateTaskRequest) -> Result<Task> {
+        let pool = self
+            .get_pool(slug)?
+            .ok_or_else(|| anyhow!("pool '{}' not found", slug))?;
+        let title = req.title.trim().to_string();
+        if title.is_empty() {
+            return Err(anyhow!("task title cannot be empty"));
+        }
+        let assignee = sanitize_handle(&req.assignee_handle);
+        if assignee.is_empty() {
+            return Err(anyhow!("assignee_handle is required"));
+        }
+        let creator = sanitize_handle(&req.creator_handle);
+        let creator = if creator.is_empty() {
+            "soma".to_string()
+        } else {
+            creator
+        };
+        let description = req.description.unwrap_or_default().trim().to_string();
+        let priority = sanitize_task_priority(req.priority.as_deref().unwrap_or("medium"));
+        let mut status = req
+            .status
+            .as_deref()
+            .map(sanitize_task_status)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "todo".to_string());
+        let mut blocked_reason = req.blocked_reason.unwrap_or_default().trim().to_string();
+        let blocked_by = normalize_task_codes(req.blocked_by.unwrap_or_default());
+
+        let conn = self.conn.lock().unwrap();
+        let pending_deps = find_pending_dependencies(&conn, pool.id, &blocked_by)?;
+        if !pending_deps.is_empty() && status != "done" {
+            status = "blocked".to_string();
+            if blocked_reason.is_empty() {
+                blocked_reason = format!("Waiting on {}", pending_deps.join(", "));
+            }
+        }
+
+        let next_seq: i64 = conn.query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM tasks WHERE pool_id = ?1",
+            params![pool.id],
+            |r| r.get(0),
+        )?;
+        let code = format!("T-{}", next_seq);
+        let blocked_by_json = serde_json::to_string(&blocked_by)?;
+        let now = Utc::now().to_rfc3339();
+
+        conn.execute(
+            "INSERT INTO tasks (pool_id, seq, code, title, description, status, priority, assignee_handle, creator_handle, blocked_reason, blocked_by_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                pool.id,
+                next_seq,
+                code,
+                title,
+                description,
+                status,
+                priority,
+                assignee,
+                creator,
+                blocked_reason,
+                blocked_by_json,
+                now,
+                now
+            ],
+        )?;
+        let id = conn.last_insert_rowid();
+        Ok(Task {
+            id,
+            pool_id: pool.id,
+            code,
+            title,
+            description,
+            status,
+            priority,
+            assignee_handle: assignee,
+            creator_handle: creator,
+            blocked_reason,
+            blocked_by,
+            created_at: now.clone(),
+            updated_at: now,
+        })
+    }
+
+    pub fn update_task(
+        &self,
+        slug: &str,
+        raw_code: &str,
+        req: UpdateTaskRequest,
+    ) -> Result<(Task, Option<String>, Vec<Task>)> {
+        let pool = self
+            .get_pool(slug)?
+            .ok_or_else(|| anyhow!("pool '{}' not found", slug))?;
+        let code = normalize_task_code(raw_code);
+        let conn = self.conn.lock().unwrap();
+
+        let existing = conn
+            .query_row(
+                "SELECT id, pool_id, code, title, description, status, priority, assignee_handle, creator_handle, blocked_reason, blocked_by_json, created_at, updated_at
+                 FROM tasks WHERE pool_id = ?1 AND code = ?2",
+                params![pool.id, code],
+                row_to_task,
+            )
+            .optional()?
+            .ok_or_else(|| anyhow!("task '{}' not found", code))?;
+
+        let prev_status = existing.status.clone();
+        let title = req
+            .title
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .unwrap_or(existing.title);
+        let description = req
+            .description
+            .map(|d| d.trim().to_string())
+            .unwrap_or(existing.description);
+        let priority = req
+            .priority
+            .as_deref()
+            .map(sanitize_task_priority)
+            .unwrap_or(existing.priority);
+        let assignee = req
+            .assignee_handle
+            .map(|a| sanitize_handle(&a))
+            .filter(|a| !a.is_empty())
+            .unwrap_or(existing.assignee_handle);
+        let blocked_by = match req.blocked_by {
+            Some(list) => normalize_task_codes(list)
+                .into_iter()
+                .filter(|dep| dep != &code)
+                .collect(),
+            None => existing.blocked_by,
+        };
+        let mut status = req
+            .status
+            .as_deref()
+            .map(sanitize_task_status)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| existing.status.clone());
+        let mut blocked_reason = match req.blocked_reason {
+            Some(r) => r.trim().to_string(),
+            None => existing.blocked_reason,
+        };
+
+        let pending_deps = find_pending_dependencies(&conn, pool.id, &blocked_by)?;
+        if !pending_deps.is_empty() && status != "done" {
+            status = "blocked".to_string();
+            if blocked_reason.is_empty() || blocked_reason.starts_with("Waiting on ") {
+                blocked_reason = format!("Waiting on {}", pending_deps.join(", "));
+            }
+        } else if status != "blocked" {
+            blocked_reason.clear();
+        }
+
+        let blocked_by_json = serde_json::to_string(&blocked_by)?;
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "UPDATE tasks
+             SET title = ?1, description = ?2, status = ?3, priority = ?4, assignee_handle = ?5,
+                 blocked_reason = ?6, blocked_by_json = ?7, updated_at = ?8
+             WHERE id = ?9",
+            params![
+                title,
+                description,
+                status,
+                priority,
+                assignee,
+                blocked_reason,
+                blocked_by_json,
+                now,
+                existing.id
+            ],
+        )?;
+
+        let updated = Task {
+            id: existing.id,
+            pool_id: existing.pool_id,
+            code: existing.code.clone(),
+            title,
+            description,
+            status: status.clone(),
+            priority,
+            assignee_handle: assignee,
+            creator_handle: existing.creator_handle,
+            blocked_reason,
+            blocked_by,
+            created_at: existing.created_at,
+            updated_at: now.clone(),
+        };
+
+        let mut unblocked_tasks = Vec::new();
+        if status == "done" && prev_status != "done" {
+            let mut stmt = conn.prepare(
+                "SELECT id, pool_id, code, title, description, status, priority, assignee_handle, creator_handle, blocked_reason, blocked_by_json, created_at, updated_at
+                 FROM tasks WHERE pool_id = ?1 AND status = 'blocked' ORDER BY seq ASC",
+            )?;
+            let blocked_rows: Vec<Task> = stmt
+                .query_map(params![pool.id], row_to_task)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            drop(stmt);
+
+            for mut dep_task in blocked_rows {
+                if !dep_task.blocked_by.iter().any(|c| c == &updated.code) {
+                    continue;
+                }
+                let still_pending = find_pending_dependencies(&conn, pool.id, &dep_task.blocked_by)?;
+                if still_pending.is_empty() {
+                    let clear_reason = dep_task.blocked_reason.is_empty()
+                        || dep_task.blocked_reason.starts_with("Waiting on ");
+                    let new_reason = if clear_reason {
+                        String::new()
+                    } else {
+                        dep_task.blocked_reason.clone()
+                    };
+                    conn.execute(
+                        "UPDATE tasks SET status = 'todo', blocked_reason = ?1, updated_at = ?2 WHERE id = ?3",
+                        params![new_reason, now, dep_task.id],
+                    )?;
+                    dep_task.status = "todo".to_string();
+                    dep_task.blocked_reason = new_reason;
+                    dep_task.updated_at = now.clone();
+                    unblocked_tasks.push(dep_task);
+                } else if dep_task.blocked_reason.starts_with("Waiting on ") {
+                    let updated_reason = format!("Waiting on {}", still_pending.join(", "));
+                    conn.execute(
+                        "UPDATE tasks SET blocked_reason = ?1, updated_at = ?2 WHERE id = ?3",
+                        params![updated_reason, now, dep_task.id],
+                    )?;
+                }
+            }
+        }
+
+        let status_changed_from = if status != prev_status {
+            Some(prev_status)
+        } else {
+            None
+        };
+        Ok((updated, status_changed_from, unblocked_tasks))
+    }
+
+    pub fn delete_task(&self, slug: &str, raw_code: &str) -> Result<bool> {
+        let pool = self
+            .get_pool(slug)?
+            .ok_or_else(|| anyhow!("pool '{}' not found", slug))?;
+        let code = normalize_task_code(raw_code);
+        let conn = self.conn.lock().unwrap();
+        let affected = conn.execute(
+            "DELETE FROM tasks WHERE pool_id = ?1 AND code = ?2",
+            params![pool.id, code],
+        )?;
+        Ok(affected > 0)
+    }
+
+    pub fn next_auto_pickup_task(&self, slug: &str, raw_handle: &str) -> Result<Option<Task>> {
+        let pool = self
+            .get_pool(slug)?
+            .ok_or_else(|| anyhow!("pool '{}' not found", slug))?;
+        let handle = sanitize_handle(raw_handle);
+        if handle.is_empty() || handle == "you" {
+            return Ok(None);
+        }
+        let conn = self.conn.lock().unwrap();
+        let in_progress_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM tasks WHERE pool_id = ?1 AND assignee_handle = ?2 AND status = 'in_progress'",
+            params![pool.id, handle],
+            |r| r.get(0),
+        )?;
+        if in_progress_count > 0 {
+            return Ok(None);
+        }
+
+        let mut stmt = conn.prepare(
+            "SELECT id, pool_id, code, title, description, status, priority, assignee_handle, creator_handle, blocked_reason, blocked_by_json, created_at, updated_at
+             FROM tasks
+             WHERE pool_id = ?1 AND assignee_handle = ?2 AND status = 'todo'
+             ORDER BY CASE priority
+                 WHEN 'urgent' THEN 0
+                 WHEN 'high' THEN 1
+                 WHEN 'medium' THEN 2
+                 ELSE 3
+             END, seq ASC",
+        )?;
+        let candidates: Vec<Task> = stmt
+            .query_map(params![pool.id, handle], row_to_task)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(stmt);
+
+        for candidate in candidates {
+            let pending = find_pending_dependencies(&conn, pool.id, &candidate.blocked_by)?;
+            if pending.is_empty() {
+                return Ok(Some(candidate));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn is_human_member(&self, slug: &str, raw_handle: &str) -> Result<bool> {
+        let handle = sanitize_handle(raw_handle);
+        if handle == "you" {
+            return Ok(true);
+        }
+        let pool = match self.get_pool(slug)? {
+            Some(p) => p,
+            None => return Ok(false),
+        };
+        let conn = self.conn.lock().unwrap();
+        let kind: Option<String> = conn
+            .query_row(
+                "SELECT kind FROM members WHERE pool_id = ?1 AND handle = ?2",
+                params![pool.id, handle],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(kind.as_deref() == Some("human"))
+    }
 }
 
 pub fn sanitize_slug(input: &str) -> String {
@@ -924,6 +1359,9 @@ pub fn extract_mentions(body: &str) -> Vec<String> {
 }
 
 pub fn message_targets(msg: &Message, handle: &str) -> bool {
+    if msg.intent == "task_event" {
+        return false;
+    }
     if msg.sender_handle == handle {
         return false;
     }
@@ -938,11 +1376,66 @@ fn message_involves(msg: &Message, handle: &str) -> bool {
 
 fn sanitize_intent(input: &str) -> String {
     match input.trim().to_lowercase().as_str() {
-        "handoff" | "proposal" | "review" | "question" | "decision" | "blocker" | "update" => {
-            input.trim().to_lowercase()
-        }
+        "handoff" | "proposal" | "review" | "question" | "decision" | "blocker" | "update"
+        | "task_event" | "task_dispatch" => input.trim().to_lowercase(),
         _ => String::new(),
     }
+}
+
+pub fn sanitize_task_status(input: &str) -> String {
+    match input.trim().to_lowercase().replace('-', "_").as_str() {
+        "todo" | "to_do" => "todo".to_string(),
+        "in_progress" | "inprogress" | "doing" => "in_progress".to_string(),
+        "blocked" => "blocked".to_string(),
+        "done" | "completed" => "done".to_string(),
+        _ => String::new(),
+    }
+}
+
+pub fn sanitize_task_priority(input: &str) -> String {
+    match input.trim().to_lowercase().as_str() {
+        "urgent" | "high" | "medium" | "low" => input.trim().to_lowercase(),
+        _ => "medium".to_string(),
+    }
+}
+
+pub fn normalize_task_code(input: &str) -> String {
+    let trimmed = input.trim().to_uppercase();
+    if trimmed.starts_with("T-") {
+        trimmed
+    } else if trimmed.chars().all(|c| c.is_ascii_digit()) && !trimmed.is_empty() {
+        format!("T-{}", trimmed)
+    } else {
+        trimmed
+    }
+}
+
+fn normalize_task_codes(list: Vec<String>) -> Vec<String> {
+    let mut set = BTreeSet::new();
+    for item in list {
+        let code = normalize_task_code(&item);
+        if !code.is_empty() {
+            set.insert(code);
+        }
+    }
+    set.into_iter().collect()
+}
+
+fn find_pending_dependencies(conn: &Connection, pool_id: i64, codes: &[String]) -> Result<Vec<String>> {
+    let mut pending = Vec::new();
+    for dep in codes {
+        let dep_status: Option<String> = conn
+            .query_row(
+                "SELECT status FROM tasks WHERE pool_id = ?1 AND code = ?2",
+                params![pool_id, dep],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if dep_status.as_deref() != Some("done") {
+            pending.push(dep.clone());
+        }
+    }
+    Ok(pending)
 }
 
 fn generate_token_hex(num_bytes: usize) -> String {
@@ -1037,5 +1530,25 @@ fn row_to_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
         hop_count: row.get(7)?,
         reply_to_id: row.get(8)?,
         created_at: row.get(9)?,
+    })
+}
+
+fn row_to_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
+    let blocked_by_str: String = row.get(10)?;
+    let blocked_by: Vec<String> = serde_json::from_str(&blocked_by_str).unwrap_or_default();
+    Ok(Task {
+        id: row.get(0)?,
+        pool_id: row.get(1)?,
+        code: row.get(2)?,
+        title: row.get(3)?,
+        description: row.get(4)?,
+        status: row.get(5)?,
+        priority: row.get(6)?,
+        assignee_handle: row.get(7)?,
+        creator_handle: row.get(8)?,
+        blocked_reason: row.get(9)?,
+        blocked_by,
+        created_at: row.get(11)?,
+        updated_at: row.get(12)?,
     })
 }

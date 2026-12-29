@@ -107,7 +107,66 @@ pub enum Commands {
         #[arg(long)]
         set: Option<String>,
     },
+    Task {
+        #[command(subcommand)]
+        action: TaskCommands,
+    },
     Mcp,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum TaskCommands {
+    List {
+        #[arg(long, default_value = "general")]
+        pool: String,
+        #[arg(long)]
+        assignee: Option<String>,
+        #[arg(long)]
+        status: Option<String>,
+    },
+    Create {
+        #[arg(long, default_value = "general")]
+        pool: String,
+        #[arg(long)]
+        creator: String,
+        #[arg(long)]
+        assignee: String,
+        #[arg(long, default_value = "medium")]
+        priority: String,
+        #[arg(long)]
+        description: Option<String>,
+        #[arg(long = "blocked-by", value_delimiter = ',')]
+        blocked_by: Vec<String>,
+        #[arg(long = "blocked-reason")]
+        blocked_reason: Option<String>,
+        title: String,
+    },
+    Update {
+        #[arg(long, default_value = "general")]
+        pool: String,
+        code: String,
+        #[arg(long)]
+        actor: Option<String>,
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long)]
+        assignee: Option<String>,
+        #[arg(long)]
+        priority: Option<String>,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+        #[arg(long = "blocked-by", value_delimiter = ',')]
+        blocked_by: Option<Vec<String>>,
+        #[arg(long = "blocked-reason")]
+        blocked_reason: Option<String>,
+    },
+    Dispatch {
+        #[arg(long, default_value = "general")]
+        pool: String,
+        code: String,
+    },
 }
 
 pub async fn run(cli: Cli) -> Result<()> {
@@ -321,6 +380,106 @@ pub async fn run(cli: Cli) -> Result<()> {
                     .await?;
                 if let Some(board) = resp.get("pool").and_then(|p| p.get("board")).and_then(|b| b.as_str()) {
                     println!("{}", board);
+                }
+            }
+        }
+        Commands::Task { action } => {
+            let client = reqwest::Client::new();
+            match action {
+                TaskCommands::List {
+                    pool,
+                    assignee,
+                    status,
+                } => {
+                    let mut url = format!("{}/api/pools/{}/tasks", base, pool);
+                    let mut params = Vec::new();
+                    if let Some(a) = assignee {
+                        params.push(format!("assignee={}", a));
+                    }
+                    if let Some(s) = status {
+                        params.push(format!("status={}", s));
+                    }
+                    if !params.is_empty() {
+                        url.push('?');
+                        url.push_str(&params.join("&"));
+                    }
+                    let resp: Value = client
+                        .get(&url)
+                        .send()
+                        .await?
+                        .error_for_status()?
+                        .json()
+                        .await?;
+                    println!("{}", serde_json::to_string_pretty(&resp)?);
+                }
+                TaskCommands::Create {
+                    pool,
+                    creator,
+                    assignee,
+                    priority,
+                    description,
+                    blocked_by,
+                    blocked_reason,
+                    title,
+                } => {
+                    let resp: Value = client
+                        .post(format!("{}/api/pools/{}/tasks", base, pool))
+                        .json(&json!({
+                            "title": title,
+                            "description": description,
+                            "assignee_handle": assignee,
+                            "creator_handle": creator,
+                            "priority": priority,
+                            "blocked_by": if blocked_by.is_empty() { None } else { Some(blocked_by) },
+                            "blocked_reason": blocked_reason
+                        }))
+                        .send()
+                        .await?
+                        .error_for_status()?
+                        .json()
+                        .await?;
+                    println!("{}", serde_json::to_string_pretty(&resp)?);
+                }
+                TaskCommands::Update {
+                    pool,
+                    code,
+                    actor,
+                    status,
+                    assignee,
+                    priority,
+                    title,
+                    description,
+                    blocked_by,
+                    blocked_reason,
+                } => {
+                    let resp: Value = client
+                        .patch(format!("{}/api/pools/{}/tasks/{}", base, pool, code))
+                        .json(&json!({
+                            "actor_handle": actor,
+                            "status": status,
+                            "assignee_handle": assignee,
+                            "priority": priority,
+                            "title": title,
+                            "description": description,
+                            "blocked_by": blocked_by,
+                            "blocked_reason": blocked_reason
+                        }))
+                        .send()
+                        .await?
+                        .error_for_status()?
+                        .json()
+                        .await?;
+                    println!("{}", serde_json::to_string_pretty(&resp)?);
+                }
+                TaskCommands::Dispatch { pool, code } => {
+                    let resp: Value = client
+                        .post(format!("{}/api/pools/{}/tasks/{}/dispatch", base, pool, code))
+                        .send()
+                        .await?
+                        .error_for_status()?
+                        .json()
+                        .await?;
+                    println!("{}", serde_json::to_string_pretty(&resp)?);
                 }
             }
         }
