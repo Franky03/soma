@@ -10,7 +10,9 @@ use crate::codex::CodexRunner;
 use crate::db::Database;
 use crate::hub::Hub;
 use crate::mcp;
+use crate::remote::RemoteWorkerManager;
 use crate::server::{AppState, build_router};
+use crate::tunnel::TunnelManager;
 
 #[derive(Parser, Debug)]
 #[command(name = "soma", version, about = "Local multi-agent pool broker")]
@@ -115,10 +117,15 @@ pub async fn run(cli: Cli) -> Result<()> {
             let database = Arc::new(Database::open(&db_path)?);
             let hub = Arc::new(Hub::new());
             let codex = Arc::new(CodexRunner::new());
+            let tunnel = Arc::new(TunnelManager::new());
+            let remote = Arc::new(RemoteWorkerManager::new());
             let state = AppState {
                 db: database,
                 hub,
                 codex,
+                tunnel,
+                remote,
+                port,
             };
             let app = build_router(state);
 

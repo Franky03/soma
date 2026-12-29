@@ -2,8 +2,10 @@ import { useCallback, useEffect, useState } from "react";
 import {
   createPool,
   deletePool,
+  deleteRemoteSpace,
   getPoolDetail,
   listPools,
+  listRemoteSpaces,
   postMessage,
   removeMember,
   subscribePoolEvents,
@@ -13,14 +15,18 @@ import { BoardView } from "./components/BoardView";
 import { Composer } from "./components/Composer";
 import { ConnectModal } from "./components/ConnectModal";
 import { Header, type PoolView } from "./components/Header";
+import { JoinSpaceModal } from "./components/JoinSpaceModal";
 import { MessageList } from "./components/MessageList";
 import { SettingsView } from "./components/SettingsView";
+import { ShareModal } from "./components/ShareModal";
 import { Sidebar } from "./components/Sidebar";
-import type { AgentStreamState, Member, Message, Pool, PoolEvent } from "./types";
+import type { AgentStreamState, Member, Message, Pool, PoolEvent, RemoteSpace } from "./types";
 
 export function App() {
   const [pools, setPools] = useState<Pool[]>([]);
-  const [activeSlug, setActiveSlug] = useState<string>("");
+  const [remoteSpaces, setRemoteSpaces] = useState<RemoteSpace[]>([]);
+  const [activeLocalSlug, setActiveLocalSlug] = useState<string | null>(null);
+  const [activeRemote, setActiveRemote] = useState<RemoteSpace | null>(null);
   const [activePool, setActivePool] = useState<Pool | null>(null);
   const [members, setMembers] = useState<Member[]>([]);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -29,15 +35,24 @@ export function App() {
   const [filterHandle, setFilterHandle] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [showConnect, setShowConnect] = useState(false);
+  const [showShare, setShowShare] = useState(false);
+  const [showJoin, setShowJoin] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
 
+  const activeSlug = activeRemote ? activeRemote.space_slug : activeLocalSlug ?? "";
+  const myHandle = activeRemote ? activeRemote.my_handle : "you";
+
   const loadPools = useCallback(async (preferSlug?: string) => {
-    const data = await listPools();
-    setPools(data);
-    if (preferSlug && data.some((p) => p.slug === preferSlug)) {
-      setActiveSlug(preferSlug);
-    } else if (data.length > 0) {
-      setActiveSlug((prev) => (prev && data.some((p) => p.slug === prev) ? prev : data[0].slug));
+    const [localList, remoteList] = await Promise.all([listPools(), listRemoteSpaces()]);
+    setPools(localList);
+    setRemoteSpaces(remoteList);
+    if (preferSlug && localList.some((p) => p.slug === preferSlug)) {
+      setActiveRemote(null);
+      setActiveLocalSlug(preferSlug);
+    } else if (localList.length > 0) {
+      setActiveLocalSlug((prev) =>
+        prev && localList.some((p) => p.slug === prev) ? prev : localList[0].slug
+      );
     }
   }, []);
 
@@ -78,64 +93,79 @@ export function App() {
     setView("chat");
     setStreams({});
 
-    getPoolDetail(activeSlug).then((detail) => {
+    getPoolDetail(activeSlug, activeRemote).then((detail) => {
       if (cancelled) return;
       setActivePool(detail.pool);
       setMembers(detail.members);
       setMessages(detail.messages);
     });
 
-    const unsubscribe = subscribePoolEvents(activeSlug, (ev: PoolEvent) => {
-      if (ev.type === "message_created") {
-        setMessages((prev) =>
-          prev.some((m) => m.id === ev.message.id) ? prev : [...prev, ev.message]
-        );
-        if (
-          document.hidden &&
-          ev.message.sender_handle !== "you" &&
-          (ev.message.recipients.includes("you") || ev.message.recipients.includes("all"))
-        ) {
-          setUnreadCount((c) => c + 1);
-        }
-      } else if (ev.type === "member_updated") {
-        setMembers((prev) => {
-          const exists = prev.some((m) => m.handle === ev.member.handle);
-          if (!exists) return [...prev, ev.member];
-          return prev.map((m) => (m.handle === ev.member.handle ? ev.member : m));
-        });
-      } else if (ev.type === "member_removed") {
-        setMembers((prev) => prev.filter((m) => m.handle !== ev.handle));
-        setFilterHandle((prev) => (prev === ev.handle ? null : prev));
-      } else if (ev.type === "pool_updated") {
-        setActivePool(ev.pool);
-        setPools((prev) => prev.map((p) => (p.slug === ev.pool.slug ? ev.pool : p)));
-      } else if (ev.type === "agent_stream") {
-        setStreams((prev) => {
-          if (ev.done) {
-            const next = { ...prev };
-            delete next[ev.handle];
-            return next;
+    const unsubscribe = subscribePoolEvents(
+      activeSlug,
+      (ev: PoolEvent) => {
+        if (ev.type === "message_created") {
+          setMessages((prev) =>
+            prev.some((m) => m.id === ev.message.id) ? prev : [...prev, ev.message]
+          );
+          if (
+            document.hidden &&
+            ev.message.sender_handle !== myHandle &&
+            (ev.message.recipients.includes(myHandle) || ev.message.recipients.includes("all"))
+          ) {
+            setUnreadCount((c) => c + 1);
           }
-          const existing = prev[ev.handle];
-          return {
-            ...prev,
-            [ev.handle]: {
-              handle: ev.handle,
-              phase: ev.phase,
-              detail: ev.detail,
-              text: ev.text || existing?.text || "",
-              startedAt: existing?.startedAt ?? Date.now(),
-            },
-          };
-        });
-      }
-    });
+        } else if (ev.type === "member_updated") {
+          setMembers((prev) => {
+            const exists = prev.some((m) => m.handle === ev.member.handle);
+            if (!exists) return [...prev, ev.member];
+            return prev.map((m) => (m.handle === ev.member.handle ? ev.member : m));
+          });
+        } else if (ev.type === "member_removed") {
+          setMembers((prev) => prev.filter((m) => m.handle !== ev.handle));
+          setFilterHandle((prev) => (prev === ev.handle ? null : prev));
+        } else if (ev.type === "pool_updated") {
+          setActivePool(ev.pool);
+          if (!activeRemote) {
+            setPools((prev) => prev.map((p) => (p.slug === ev.pool.slug ? ev.pool : p)));
+          }
+        } else if (ev.type === "agent_stream") {
+          setStreams((prev) => {
+            if (ev.done) {
+              const next = { ...prev };
+              delete next[ev.handle];
+              return next;
+            }
+            const existing = prev[ev.handle];
+            return {
+              ...prev,
+              [ev.handle]: {
+                handle: ev.handle,
+                phase: ev.phase,
+                detail: ev.detail,
+                text: ev.text || existing?.text || "",
+                startedAt: existing?.startedAt ?? Date.now(),
+              },
+            };
+          });
+        }
+      },
+      activeRemote
+    );
 
     return () => {
       cancelled = true;
       unsubscribe();
     };
-  }, [activeSlug]);
+  }, [activeSlug, activeRemote, myHandle]);
+
+  const handleSelectLocalPool = (slug: string) => {
+    setActiveRemote(null);
+    setActiveLocalSlug(slug);
+  };
+
+  const handleSelectRemoteSpace = (space: RemoteSpace) => {
+    setActiveRemote(space);
+  };
 
   const handleCreatePool = async (slug: string, name?: string) => {
     const pool = await createPool(slug, name);
@@ -147,10 +177,32 @@ export function App() {
     await deletePool(slug);
     const remaining = pools.filter((p) => p.slug !== slug);
     setPools(remaining);
-    if (activeSlug === slug && remaining.length > 0) {
-      setActiveSlug(remaining[0].slug);
+    if (!activeRemote && activeLocalSlug === slug && remaining.length > 0) {
+      setActiveLocalSlug(remaining[0].slug);
       setView("chat");
     }
+  };
+
+  const handleLeaveRemoteSpace = async (space: RemoteSpace) => {
+    await deleteRemoteSpace(space.id);
+    const remaining = remoteSpaces.filter((s) => s.id !== space.id);
+    setRemoteSpaces(remaining);
+    if (activeRemote?.id === space.id) {
+      setActiveRemote(null);
+      if (pools.length > 0) {
+        setActiveLocalSlug(pools[0].slug);
+      }
+      setView("chat");
+    }
+  };
+
+  const handleJoinedRemote = (space: RemoteSpace) => {
+    setRemoteSpaces((prev) => {
+      const exists = prev.some((s) => s.id === space.id);
+      return exists ? prev.map((s) => (s.id === space.id ? space : s)) : [...prev, space];
+    });
+    setActiveRemote(space);
+    setShowJoin(false);
   };
 
   const handleMention = (handle: string) => {
@@ -161,13 +213,13 @@ export function App() {
 
   const handleSend = async (body: string) => {
     if (!activeSlug) return;
-    const { message, pool } = await postMessage(activeSlug, body);
+    const { message, pool } = await postMessage(activeSlug, body, myHandle, undefined, activeRemote);
     setMessages((prev) => (prev.some((m) => m.id === message.id) ? prev : [...prev, message]));
     setActivePool(pool);
   };
 
   const handleTogglePause = async () => {
-    if (!activePool) return;
+    if (!activePool || activeRemote) return;
     const nextStatus = activePool.status === "paused" ? "active" : "paused";
     const updated = await updatePool(activePool.slug, {
       status: nextStatus,
@@ -177,7 +229,7 @@ export function App() {
   };
 
   const handleResetHops = async () => {
-    if (!activePool) return;
+    if (!activePool || activeRemote) return;
     const updated = await updatePool(activePool.slug, {
       status: "active",
       reset_hops: true,
@@ -191,7 +243,7 @@ export function App() {
     guidelines: string;
     reset_hops?: boolean;
   }) => {
-    if (!activePool) return;
+    if (!activePool || activeRemote) return;
     const updated = await updatePool(activePool.slug, patch);
     setActivePool(updated);
     setPools((prev) => prev.map((p) => (p.slug === updated.slug ? updated : p)));
@@ -199,28 +251,37 @@ export function App() {
 
   const handleSaveBoard = async (board: string) => {
     if (!activePool) return;
-    const updated = await updatePool(activePool.slug, { board });
+    const updated = await updatePool(activePool.slug, { board }, activeRemote);
     setActivePool(updated);
-    setPools((prev) => prev.map((p) => (p.slug === updated.slug ? updated : p)));
+    if (!activeRemote) {
+      setPools((prev) => prev.map((p) => (p.slug === updated.slug ? updated : p)));
+    }
   };
 
   const handleRemoveMember = async (handle: string) => {
     if (!activeSlug) return;
-    await removeMember(activeSlug, handle);
+    await removeMember(activeSlug, handle, activeRemote);
     setMembers((prev) => prev.filter((m) => m.handle !== handle));
     setFilterHandle((prev) => (prev === handle ? null : prev));
   };
+
+  const canEditBoard = !activeRemote || Boolean(activePool?.guest_can_edit_board);
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-white text-[#37352F]">
       <Sidebar
         pools={pools}
-        activeSlug={activeSlug}
+        remoteSpaces={remoteSpaces}
+        activeLocalSlug={activeLocalSlug}
+        activeRemoteId={activeRemote?.id ?? null}
         members={members}
         filterHandle={filterHandle}
-        onSelectPool={setActiveSlug}
+        onSelectLocalPool={handleSelectLocalPool}
+        onSelectRemoteSpace={handleSelectRemoteSpace}
         onCreatePool={handleCreatePool}
         onDeletePool={handleDeletePool}
+        onLeaveRemoteSpace={handleLeaveRemoteSpace}
+        onOpenJoinSpace={() => setShowJoin(true)}
         onMentionMember={handleMention}
         onToggleFilter={(h) => {
           setFilterHandle((prev) => (prev === h ? null : h));
@@ -235,20 +296,25 @@ export function App() {
           <>
             <Header
               pool={activePool}
+              remoteSpace={activeRemote}
               view={view}
+              agentCount={members.filter((m) => m.kind !== "human" && m.handle !== "you").length}
               filterHandle={filterHandle}
               onChangeView={setView}
               onClearFilter={() => setFilterHandle(null)}
               onTogglePause={() => void handleTogglePause()}
               onResetHops={() => void handleResetHops()}
+              onOpenShare={() => setShowShare(true)}
             />
             {view === "chat" && (
               <>
                 <MessageList
                   messages={messages}
                   streams={Object.values(streams)}
+                  myHandle={myHandle}
                   filterHandle={filterHandle}
                   onMention={handleMention}
+                  onOpenConnect={() => setShowConnect(true)}
                 />
                 <Composer
                   members={members}
@@ -259,9 +325,13 @@ export function App() {
               </>
             )}
             {view === "board" && (
-              <BoardView pool={activePool} onSaveBoard={handleSaveBoard} />
+              <BoardView
+                pool={activePool}
+                canEdit={canEditBoard}
+                onSaveBoard={handleSaveBoard}
+              />
             )}
-            {view === "settings" && (
+            {view === "settings" && !activeRemote && (
               <SettingsView
                 pool={activePool}
                 canDelete={pools.length > 1}
@@ -279,7 +349,26 @@ export function App() {
       </main>
 
       {showConnect && activeSlug && (
-        <ConnectModal poolSlug={activeSlug} onClose={() => setShowConnect(false)} />
+        <ConnectModal
+          poolSlug={activeSlug}
+          remoteSpace={activeRemote}
+          onClose={() => setShowConnect(false)}
+        />
+      )}
+
+      {showShare && activeLocalSlug && !activeRemote && (
+        <ShareModal
+          poolSlug={activeLocalSlug}
+          onClose={() => setShowShare(false)}
+          onUpdated={() => void loadPools(activeLocalSlug)}
+        />
+      )}
+
+      {showJoin && (
+        <JoinSpaceModal
+          onClose={() => setShowJoin(false)}
+          onJoined={handleJoinedRemote}
+        />
       )}
     </div>
   );

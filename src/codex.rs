@@ -479,7 +479,7 @@ fn handle_codex_event(
     }
 }
 
-fn first_line_preview(input: &str, max_chars: usize) -> String {
+pub fn first_line_preview(input: &str, max_chars: usize) -> String {
     let line = input
         .lines()
         .map(|l| l.trim())

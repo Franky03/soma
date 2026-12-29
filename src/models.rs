@@ -11,6 +11,9 @@ pub struct Pool {
     pub current_hops: i64,
     pub guidelines: String,
     pub board: String,
+    pub share_enabled: bool,
+    pub guest_can_edit_board: bool,
+    pub invite_token: String,
     pub created_at: String,
 }
 
@@ -24,7 +27,18 @@ pub struct Member {
     pub status: String,
     pub last_read_id: i64,
     pub session_ref: String,
+    pub owner_id: String,
     pub last_seen_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteSpace {
+    pub id: i64,
+    pub server_url: String,
+    pub space_slug: String,
+    pub invite_token: String,
+    pub my_handle: String,
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -102,6 +116,51 @@ pub struct JoinPoolRequest {
     pub kind: Option<String>,
     pub role: Option<String>,
     pub session_ref: Option<String>,
+    pub owner_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ShareSpaceRequest {
+    pub enabled: bool,
+    pub rotate_token: Option<bool>,
+    pub guest_can_edit_board: Option<bool>,
+    pub use_tunnel: Option<bool>,
+    pub custom_url: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShareSpaceResponse {
+    pub share_enabled: bool,
+    pub guest_can_edit_board: bool,
+    pub invite_token: String,
+    pub tunnel_url: Option<String>,
+    pub cloudflared_available: bool,
+    pub invite_link: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PublishStreamRequest {
+    pub handle: String,
+    pub phase: String,
+    pub detail: String,
+    pub text: String,
+    pub done: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateRemoteSpaceRequest {
+    pub server_url: String,
+    pub space_slug: String,
+    pub invite_token: String,
+    pub my_handle: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AttachRemoteCodexRequest {
+    pub remote_space_id: i64,
+    pub handle: String,
+    pub role: Option<String>,
+    pub session_ref: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -119,12 +178,19 @@ pub struct MessagesQuery {
     pub after_id: Option<i64>,
     pub limit: Option<i64>,
     pub handle: Option<String>,
+    pub token: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct WaitQuery {
     pub handle: String,
     pub timeout: Option<u64>,
+    pub token: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TokenQuery {
+    pub token: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

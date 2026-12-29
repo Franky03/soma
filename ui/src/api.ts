@@ -1,4 +1,13 @@
-import type { CodexSessionInfo, Member, Message, Pool, PoolDetail, PoolEvent } from "./types";
+import type {
+  CodexSessionInfo,
+  Member,
+  Message,
+  Pool,
+  PoolDetail,
+  PoolEvent,
+  RemoteSpace,
+  ShareSpaceInfo,
+} from "./types";
 
 const isTauri =
   typeof window !== "undefined" &&
@@ -6,17 +15,29 @@ const isTauri =
     window.location.protocol === "tauri:" ||
     window.location.hostname === "tauri.localhost");
 
-const API_BASE = isTauri ? "http://127.0.0.1:7777" : "";
+const LOCAL_BASE = isTauri ? "http://127.0.0.1:7777" : "";
 
 export function isDesktopApp(): boolean {
   return isTauri;
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
+async function request<T>(
+  path: string,
+  init?: RequestInit,
+  remote?: RemoteSpace | null
+): Promise<T> {
+  const base = remote ? remote.server_url.replace(/\/+$/, "") : LOCAL_BASE;
+  const authHeaders: Record<string, string> = remote
+    ? {
+        Authorization: `Bearer ${remote.invite_token}`,
+        "X-Soma-Guest": remote.my_handle,
+      }
+    : {};
+  const res = await fetch(`${base}${path}`, {
     ...init,
     headers: {
       "Content-Type": "application/json",
+      ...authHeaders,
       ...(init?.headers ?? {}),
     },
   });
@@ -46,8 +67,11 @@ export async function deletePool(slug: string): Promise<void> {
   });
 }
 
-export async function getPoolDetail(slug: string): Promise<PoolDetail> {
-  return request<PoolDetail>(`/api/pools/${encodeURIComponent(slug)}`);
+export async function getPoolDetail(
+  slug: string,
+  remote?: RemoteSpace | null
+): Promise<PoolDetail> {
+  return request<PoolDetail>(`/api/pools/${encodeURIComponent(slug)}`, undefined, remote);
 }
 
 export async function updatePool(
@@ -59,13 +83,77 @@ export async function updatePool(
     max_auto_hops?: number;
     guidelines?: string;
     board?: string;
-  }
+  },
+  remote?: RemoteSpace | null
 ): Promise<Pool> {
-  const data = await request<{ pool: Pool }>(`/api/pools/${encodeURIComponent(slug)}`, {
-    method: "PATCH",
-    body: JSON.stringify(patch),
-  });
+  const data = await request<{ pool: Pool }>(
+    `/api/pools/${encodeURIComponent(slug)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    },
+    remote
+  );
   return data.pool;
+}
+
+export async function getShareInfo(slug: string): Promise<ShareSpaceInfo> {
+  return request<ShareSpaceInfo>(`/api/pools/${encodeURIComponent(slug)}/share`);
+}
+
+export async function configureShare(
+  slug: string,
+  payload: {
+    enabled: boolean;
+    rotate_token?: boolean;
+    guest_can_edit_board?: boolean;
+    use_tunnel?: boolean;
+    custom_url?: string;
+  }
+): Promise<ShareSpaceInfo> {
+  return request<ShareSpaceInfo>(`/api/pools/${encodeURIComponent(slug)}/share`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function listRemoteSpaces(): Promise<RemoteSpace[]> {
+  const data = await request<{ spaces: RemoteSpace[] }>("/api/remote-spaces");
+  return data.spaces;
+}
+
+export async function createRemoteSpace(payload: {
+  server_url: string;
+  space_slug: string;
+  invite_token: string;
+  my_handle: string;
+}): Promise<RemoteSpace> {
+  const data = await request<{ space: RemoteSpace }>("/api/remote-spaces", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return data.space;
+}
+
+export async function deleteRemoteSpace(id: number): Promise<void> {
+  await request<{ deleted: boolean }>(`/api/remote-spaces/${id}`, {
+    method: "DELETE",
+  });
+}
+
+export async function joinSpaceAsHuman(remote: RemoteSpace): Promise<void> {
+  await request(
+    `/api/pools/${encodeURIComponent(remote.space_slug)}/join`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        handle: remote.my_handle,
+        kind: "human",
+        role: "guest",
+      }),
+    },
+    remote
+  );
 }
 
 export async function listCodexSessions(): Promise<{
@@ -93,42 +181,65 @@ export async function attachCodexSession(
   );
 }
 
-export async function removeMember(slug: string, handle: string): Promise<void> {
+export async function attachRemoteCodexSession(payload: {
+  remote_space_id: number;
+  handle: string;
+  role: string;
+  session_ref: string;
+}): Promise<{ attached: boolean; handle: string }> {
+  return request<{ attached: boolean; handle: string }>("/api/remote-spaces/attach-codex", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function removeMember(
+  slug: string,
+  handle: string,
+  remote?: RemoteSpace | null
+): Promise<void> {
   await request<{ removed: boolean }>(
     `/api/pools/${encodeURIComponent(slug)}/members/${encodeURIComponent(handle)}`,
-    { method: "DELETE" }
+    { method: "DELETE" },
+    remote
   );
 }
 
 export async function postMessage(
   slug: string,
   body: string,
-  recipients?: string[]
+  senderHandle = "you",
+  recipients?: string[],
+  remote?: RemoteSpace | null
 ): Promise<{ message: Message; pool: Pool }> {
   return request<{ message: Message; pool: Pool }>(
     `/api/pools/${encodeURIComponent(slug)}/messages`,
     {
       method: "POST",
       body: JSON.stringify({
-        sender_handle: "you",
+        sender_handle: senderHandle,
         recipients: recipients && recipients.length > 0 ? recipients : undefined,
         body,
       }),
-    }
+    },
+    remote
   );
 }
 
 export function subscribePoolEvents(
   slug: string,
-  onEvent: (event: PoolEvent) => void
+  onEvent: (event: PoolEvent) => void,
+  remote?: RemoteSpace | null
 ): () => void {
-  const es = new EventSource(`${API_BASE}/api/pools/${encodeURIComponent(slug)}/events`);
+  const base = remote ? remote.server_url.replace(/\/+$/, "") : LOCAL_BASE;
+  const query = remote ? `?token=${encodeURIComponent(remote.invite_token)}` : "";
+  const es = new EventSource(`${base}/api/pools/${encodeURIComponent(slug)}/events${query}`);
   es.onmessage = (ev) => {
     try {
       const parsed = JSON.parse(ev.data) as PoolEvent;
       onEvent(parsed);
     } catch {
-      // ignore malformed keepalive
+      // ignore keepalive
     }
   };
   return () => es.close();

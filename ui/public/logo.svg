@@ -1,9 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Soma">
-  <rect width="512" height="512" fill="#fff"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1254 1254" role="img" aria-label="Soma">
   <g fill="#111111">
-    <path d="M196 70H316V190L256 250L196 190Z"/>
-    <path d="M442 196V316H322L262 256L322 196Z"/>
-    <path d="M316 442H196V322L256 262L316 322Z"/>
-    <path d="M70 316V196H190L250 256L190 316Z"/>
+    <path d="M435 261H820L936 460L797 696L642 423H340Z"/>
+    <path d="M326 445H627L650 483L573 619H468L402 734L552 992H400L202 655Z"/>
+    <path d="M949 483L1051 652L854 992H578L428 734L452 695H797L739 796H766Z"/>
   </g>
 </svg>

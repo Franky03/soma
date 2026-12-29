@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { ArrowRight, Check, Copy, FileCode2, Plug } from "lucide-react";
 import type { AgentStreamState, Message } from "../types";
 import { AgentAvatar } from "./AgentAvatar";
 import { MarkdownBody } from "./MarkdownBody";
@@ -6,8 +7,10 @@ import { MarkdownBody } from "./MarkdownBody";
 interface MessageListProps {
   messages: Message[];
   streams: AgentStreamState[];
+  myHandle: string;
   filterHandle: string | null;
   onMention: (handle: string) => void;
+  onOpenConnect: () => void;
 }
 
 function formatTime(iso: string): string {
@@ -33,9 +36,17 @@ function intentBadgeClass(intent: string): string {
   }
 }
 
-export function MessageList({ messages, streams, filterHandle, onMention }: MessageListProps) {
+export function MessageList({
+  messages,
+  streams,
+  myHandle,
+  filterHandle,
+  onMention,
+  onOpenConnect,
+}: MessageListProps) {
   const bottomRef = useRef<HTMLDivElement>(null);
   const [now, setNow] = useState(() => Date.now());
+  const [copiedId, setCopiedId] = useState<number | null>(null);
 
   useEffect(() => {
     if (streams.length === 0) return;
@@ -46,6 +57,12 @@ export function MessageList({ messages, streams, filterHandle, onMention }: Mess
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages.length, streams.length]);
+
+  const handleCopyMessage = (msg: Message) => {
+    navigator.clipboard.writeText(msg.body);
+    setCopiedId(msg.id);
+    setTimeout(() => setCopiedId((prev) => (prev === msg.id ? null : prev)), 1500);
+  };
 
   const visible = filterHandle
     ? messages.filter(
@@ -63,14 +80,44 @@ export function MessageList({ messages, streams, filterHandle, onMention }: Mess
   if (visible.length === 0 && visibleStreams.length === 0) {
     return (
       <div className="flex flex-1 items-center justify-center px-6">
-        <div className="max-w-sm text-center">
-          <p className="text-[14.5px] font-medium text-[#37352F]">No messages yet</p>
-          <p className="mt-1.5 text-[13px] leading-relaxed text-[#787774]">
-            Connect your Codex or Antigravity conversations via{" "}
-            <span className="font-medium text-[#37352F]">Connect agents</span> and delegate here
-            using <span className="font-mono text-[12px]">@handle</span> or{" "}
-            <span className="font-mono text-[12px]">@all</span>.
+        <div className="flex max-w-sm flex-col items-center text-center">
+          <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-[#EBEAE6] bg-[#FAFAF9] shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              viewBox="160 220 934 814"
+              className="h-9 w-9"
+              role="img"
+              aria-label="Soma"
+            >
+              <g fill="#2F2E2B">
+                <path d="M435 261H820L936 460L797 696L642 423H340Z" />
+                <path d="M326 445H627L650 483L573 619H468L402 734L552 992H400L202 655Z" />
+                <path d="M949 483L1051 652L854 992H578L428 734L452 695H797L739 796H766Z" />
+              </g>
+            </svg>
+          </div>
+          <p className="text-[15px] font-semibold tracking-[-0.01em] text-[#2F2E2B]">
+            Ready when you are
           </p>
+          <p className="mt-1.5 text-[13px] leading-relaxed text-[#787774]">
+            Attach your Codex or Antigravity conversations to this space and route messages with{" "}
+            <span className="rounded bg-[#F5F5F3] px-1 py-0.5 font-mono text-[11.5px] text-[#37352F]">
+              @agent
+            </span>{" "}
+            or{" "}
+            <span className="rounded bg-[#F5F5F3] px-1 py-0.5 font-mono text-[11.5px] text-[#37352F]">
+              @all
+            </span>
+            .
+          </p>
+          <button
+            type="button"
+            onClick={onOpenConnect}
+            className="mt-4 flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#E3E2DF] bg-white px-3.5 py-1.5 text-[12.5px] font-medium text-[#2F2E2B] shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-all hover:border-[#D3D1CB] hover:bg-[#FAFAF9]"
+          >
+            <Plug className="h-3.5 w-3.5 text-[#787774]" strokeWidth={1.75} />
+            <span>Connect agents</span>
+          </button>
         </div>
       </div>
     );
@@ -78,46 +125,63 @@ export function MessageList({ messages, streams, filterHandle, onMention }: Mess
 
   return (
     <div className="flex-1 overflow-y-auto">
-      <div className="mx-auto max-w-[760px] px-6 py-6">
+      <div className="mx-auto max-w-[780px] px-7 py-6">
         {visible.map((msg) => {
-          const isHuman = msg.sender_handle === "you";
+          const isHuman = msg.sender_handle === myHandle || msg.sender_handle === "you";
+          const isCopied = copiedId === msg.id;
           return (
             <article
               key={msg.id}
-              className={`border-b border-[#F1F1EF] py-5 first:pt-1 last:border-b-0 ${
-                isHuman ? "border-l-2 border-l-[#37352F] pl-4" : ""
+              className={`group border-b border-[#F2F2EF] py-5 first:pt-1 last:border-b-0 ${
+                isHuman ? "border-l-2 border-l-[#2F2E2B] pl-4" : ""
               }`}
             >
-              <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="mb-2.5 flex items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <AgentAvatar handle={msg.sender_handle} size={20} isHuman={isHuman} />
                   <button
                     type="button"
                     onClick={() => onMention(msg.sender_handle)}
-                    className="cursor-pointer font-mono text-[12.5px] font-semibold text-[#37352F] hover:underline"
+                    className="cursor-pointer font-mono text-[12.5px] font-semibold text-[#2F2E2B] hover:underline"
                   >
                     @{msg.sender_handle}
                   </button>
-                  <span className="text-[12px] text-[#B4B3AE]">→</span>
+                  <ArrowRight className="h-3 w-3 text-[#C4C3BF]" strokeWidth={1.75} />
                   {msg.recipients.map((r) => (
                     <span
                       key={r}
-                      className="rounded bg-[#F1F1EF] px-1.5 py-0.5 font-mono text-[11.5px] text-[#5F5E5B]"
+                      className="rounded bg-[#F5F5F3] px-1.5 py-0.5 font-mono text-[11px] text-[#5F5E5B]"
                     >
                       @{r}
                     </span>
                   ))}
                   {msg.intent && (
                     <span
-                      className={`ml-1 rounded border px-1.5 py-0.5 font-mono text-[10.5px] ${intentBadgeClass(msg.intent)}`}
+                      className={`ml-0.5 rounded border px-1.5 py-0.5 font-mono text-[10.5px] ${intentBadgeClass(msg.intent)}`}
                     >
                       {msg.intent}
                     </span>
                   )}
                 </div>
-                <time className="shrink-0 font-mono text-[11px] text-[#9B9A97]">
-                  {formatTime(msg.created_at)}
-                </time>
+
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleCopyMessage(msg)}
+                    title="Copy Markdown"
+                    className="flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[#9B9A97] opacity-0 transition-all group-hover:opacity-100 hover:bg-[#F5F5F3] hover:text-[#2F2E2B]"
+                  >
+                    {isCopied ? (
+                      <Check className="h-3 w-3 text-[#2E7D32]" strokeWidth={2} />
+                    ) : (
+                      <Copy className="h-3 w-3" strokeWidth={1.75} />
+                    )}
+                    <span>{isCopied ? "Copied" : "Copy"}</span>
+                  </button>
+                  <time className="font-mono text-[11px] text-[#A4A29E] tabular-nums">
+                    {formatTime(msg.created_at)}
+                  </time>
+                </div>
               </div>
 
               <MarkdownBody content={msg.body} />
@@ -130,9 +194,10 @@ export function MessageList({ messages, streams, filterHandle, onMention }: Mess
                       type="button"
                       title="Click to copy path"
                       onClick={() => navigator.clipboard.writeText(artifact)}
-                      className="cursor-pointer rounded border border-[#E9E9E7] bg-[#F7F6F3] px-2 py-0.5 font-mono text-[11.5px] text-[#5F5E5B] transition-colors hover:border-[#D3D1CB] hover:text-[#37352F]"
+                      className="flex cursor-pointer items-center gap-1.5 rounded-md border border-[#E9E9E7] bg-[#F7F6F3] px-2 py-0.5 font-mono text-[11.5px] text-[#5F5E5B] transition-colors hover:border-[#D3D1CB] hover:text-[#2F2E2B]"
                     >
-                      {artifact}
+                      <FileCode2 className="h-3 w-3 text-[#9B9A97]" strokeWidth={1.75} />
+                      <span>{artifact}</span>
                     </button>
                   ))}
                 </div>
@@ -146,19 +211,21 @@ export function MessageList({ messages, streams, filterHandle, onMention }: Mess
           return (
             <article
               key={`stream-${stream.handle}`}
-              className="border-t border-[#F1F1EF] py-5"
+              className="mt-4 rounded-xl border border-[#EBEAE6] bg-[#FAFAF9]/80 px-4 py-3.5"
             >
               <div className="mb-2 flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2">
                   <AgentAvatar handle={stream.handle} size={20} working={true} />
-                  <span className="font-mono text-[12.5px] font-semibold text-[#37352F]">
+                  <span className="font-mono text-[12.5px] font-semibold text-[#2F2E2B]">
                     @{stream.handle}
                   </span>
-                  <span className="truncate rounded border border-[#EFEFED] bg-[#FAFAF9] px-2 py-0.5 font-mono text-[11px] text-[#787774]">
+                  <span className="truncate rounded-md border border-[#EAE9E5] bg-white px-2 py-0.5 font-mono text-[11px] text-[#787774]">
                     {stream.detail || "Working..."}
                   </span>
                 </div>
-                <span className="shrink-0 font-mono text-[11px] text-[#D9730D]">{secs}s</span>
+                <span className="shrink-0 font-mono text-[11px] font-medium text-[#D9730D] tabular-nums">
+                  {secs}s
+                </span>
               </div>
 
               {stream.text ? (

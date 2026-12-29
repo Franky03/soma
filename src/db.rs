@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::io::Read;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -6,7 +7,7 @@ use anyhow::{Context, Result, anyhow};
 use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::models::{Member, Message, Pool};
+use crate::models::{Member, Message, Pool, RemoteSpace};
 
 pub const DEFAULT_GUIDELINES: &str = r#"Soma is the shared workspace that replaces copy-pasting between chats. Follow these rules on every reply:
 1. **Mirror your full output:** Put your COMPLETE, detailed response in `body` — the exact explanation, results, findings, code/test output, changed file paths, and conclusions you would give the user in your own chat. NEVER leave the real answer only in your local chat and send a terse summary or one-liner to Soma.
@@ -68,7 +69,10 @@ impl Database {
                 current_hops      INTEGER NOT NULL DEFAULT 0,
                 guidelines        TEXT NOT NULL DEFAULT '',
                 board             TEXT NOT NULL DEFAULT '',
-                created_at        TEXT NOT NULL
+                share_enabled        INTEGER NOT NULL DEFAULT 0,
+                guest_can_edit_board INTEGER NOT NULL DEFAULT 1,
+                invite_token         TEXT NOT NULL DEFAULT '',
+                created_at           TEXT NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS members (
@@ -80,8 +84,19 @@ impl Database {
                 status       TEXT NOT NULL DEFAULT 'offline',
                 last_read_id INTEGER NOT NULL DEFAULT 0,
                 session_ref  TEXT NOT NULL DEFAULT '',
+                owner_id     TEXT NOT NULL DEFAULT 'local',
                 last_seen_at TEXT NOT NULL,
                 UNIQUE(pool_id, handle)
+            );
+
+            CREATE TABLE IF NOT EXISTS remote_spaces (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                server_url    TEXT NOT NULL,
+                space_slug    TEXT NOT NULL,
+                invite_token  TEXT NOT NULL,
+                my_handle     TEXT NOT NULL,
+                created_at    TEXT NOT NULL,
+                UNIQUE(server_url, space_slug)
             );
 
             CREATE TABLE IF NOT EXISTS messages (
@@ -124,6 +139,22 @@ impl Database {
             "ALTER TABLE members ADD COLUMN session_ref TEXT NOT NULL DEFAULT ''",
             [],
         );
+        let _ = conn.execute(
+            "ALTER TABLE members ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'local'",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE pools ADD COLUMN share_enabled INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE pools ADD COLUMN guest_can_edit_board INTEGER NOT NULL DEFAULT 1",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE pools ADD COLUMN invite_token TEXT NOT NULL DEFAULT ''",
+            [],
+        );
         conn.execute(
             "UPDATE pools SET guidelines = ?1 WHERE guidelines = '' OR guidelines LIKE ?2",
             params![
@@ -153,7 +184,7 @@ impl Database {
     pub fn list_pools(&self) -> Result<Vec<Pool>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, slug, name, status, hop_limit_enabled, max_auto_hops, current_hops, guidelines, board, created_at
+            "SELECT id, slug, name, status, hop_limit_enabled, max_auto_hops, current_hops, guidelines, board, share_enabled, guest_can_edit_board, invite_token, created_at
              FROM pools ORDER BY id ASC",
         )?;
         let rows = stmt.query_map([], row_to_pool)?;
@@ -167,7 +198,7 @@ impl Database {
     pub fn get_pool(&self, slug: &str) -> Result<Option<Pool>> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
-            "SELECT id, slug, name, status, hop_limit_enabled, max_auto_hops, current_hops, guidelines, board, created_at
+            "SELECT id, slug, name, status, hop_limit_enabled, max_auto_hops, current_hops, guidelines, board, share_enabled, guest_can_edit_board, invite_token, created_at
              FROM pools WHERE slug = ?1",
             params![slug],
             row_to_pool,
@@ -197,8 +228,8 @@ impl Database {
 
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO pools (slug, name, status, hop_limit_enabled, max_auto_hops, current_hops, guidelines, board, created_at)
-             VALUES (?1, ?2, 'active', 1, ?3, 0, ?4, ?5, ?6)",
+            "INSERT INTO pools (slug, name, status, hop_limit_enabled, max_auto_hops, current_hops, guidelines, board, share_enabled, guest_can_edit_board, invite_token, created_at)
+             VALUES (?1, ?2, 'active', 1, ?3, 0, ?4, ?5, 0, 1, '', ?6)",
             params![slug, display_name, hops, guidelines, board, now],
         )?;
         let id = conn.last_insert_rowid();
@@ -215,6 +246,9 @@ impl Database {
             current_hops: 0,
             guidelines,
             board,
+            share_enabled: false,
+            guest_can_edit_board: true,
+            invite_token: String::new(),
             created_at: now,
         })
     }
@@ -288,8 +322,69 @@ impl Database {
             current_hops: new_hops,
             guidelines: new_guidelines,
             board: new_board,
+            share_enabled: current.share_enabled,
+            guest_can_edit_board: current.guest_can_edit_board,
+            invite_token: current.invite_token,
             created_at: current.created_at,
         })
+    }
+
+    pub fn set_pool_sharing(
+        &self,
+        slug: &str,
+        enabled: bool,
+        rotate_token: bool,
+        guest_can_edit_board: Option<bool>,
+    ) -> Result<Pool> {
+        let current = self
+            .get_pool(slug)?
+            .ok_or_else(|| anyhow!("pool '{}' not found", slug))?;
+
+        let token = if !enabled {
+            String::new()
+        } else if rotate_token || current.invite_token.is_empty() {
+            generate_token_hex(24)
+        } else {
+            current.invite_token.clone()
+        };
+        let can_edit = guest_can_edit_board.unwrap_or(current.guest_can_edit_board);
+
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE pools SET share_enabled = ?1, guest_can_edit_board = ?2, invite_token = ?3 WHERE id = ?4",
+            params![
+                if enabled { 1 } else { 0 },
+                if can_edit { 1 } else { 0 },
+                token,
+                current.id
+            ],
+        )?;
+        Ok(Pool {
+            share_enabled: enabled,
+            guest_can_edit_board: can_edit,
+            invite_token: token,
+            ..current
+        })
+    }
+
+    pub fn verify_share_token(&self, slug: &str, token: &str) -> Result<bool> {
+        if token.trim().is_empty() {
+            return Ok(false);
+        }
+        let Some(pool) = self.get_pool(slug)? else {
+            return Ok(false);
+        };
+        Ok(pool.share_enabled && !pool.invite_token.is_empty() && constant_time_eq(&pool.invite_token, token.trim()))
+    }
+
+    pub fn any_pool_shared(&self) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM pools WHERE share_enabled = 1",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(count > 0)
     }
 
     pub fn delete_pool(&self, slug: &str) -> Result<bool> {
@@ -316,6 +411,18 @@ impl Database {
         role: Option<&str>,
         session_ref: Option<&str>,
     ) -> Result<Member> {
+        self.join_pool_full(slug, raw_handle, kind, role, session_ref, None)
+    }
+
+    pub fn join_pool_full(
+        &self,
+        slug: &str,
+        raw_handle: &str,
+        kind: Option<&str>,
+        role: Option<&str>,
+        session_ref: Option<&str>,
+        owner_id: Option<&str>,
+    ) -> Result<Member> {
         let pool = self
             .get_pool(slug)?
             .ok_or_else(|| anyhow!("pool '{}' not found", slug))?;
@@ -331,12 +438,13 @@ impl Database {
         let kind_val = kind.unwrap_or(default_kind).trim().to_lowercase();
         let role_val = role.unwrap_or("").trim().to_string();
         let session_val = session_ref.unwrap_or("").trim().to_string();
+        let owner_val = owner_id.unwrap_or("local").trim().to_string();
         let now = Utc::now().to_rfc3339();
 
         let conn = self.conn.lock().unwrap();
         let existing: Option<Member> = conn
             .query_row(
-                "SELECT id, pool_id, handle, kind, role, status, last_read_id, session_ref, last_seen_at
+                "SELECT id, pool_id, handle, kind, role, status, last_read_id, session_ref, owner_id, last_seen_at
                  FROM members WHERE pool_id = ?1 AND handle = ?2",
                 params![pool.id, handle],
                 row_to_member,
@@ -351,20 +459,22 @@ impl Database {
             } else {
                 m.session_ref
             };
+            let updated_owner = if owner_id.is_some() { owner_val } else { m.owner_id };
             let updated_status = if !updated_session.is_empty() && updated_kind == "codex" && m.status == "offline" {
                 "listening".to_string()
             } else {
                 m.status
             };
             conn.execute(
-                "UPDATE members SET kind = ?1, role = ?2, status = ?3, session_ref = ?4, last_seen_at = ?5 WHERE id = ?6",
-                params![updated_kind, updated_role, updated_status, updated_session, now, m.id],
+                "UPDATE members SET kind = ?1, role = ?2, status = ?3, session_ref = ?4, owner_id = ?5, last_seen_at = ?6 WHERE id = ?7",
+                params![updated_kind, updated_role, updated_status, updated_session, updated_owner, now, m.id],
             )?;
             Ok(Member {
                 kind: updated_kind,
                 role: updated_role,
                 status: updated_status,
                 session_ref: updated_session,
+                owner_id: updated_owner,
                 last_seen_at: now,
                 ..m
             })
@@ -380,8 +490,8 @@ impl Database {
                 "offline"
             };
             conn.execute(
-                "INSERT INTO members (pool_id, handle, kind, role, status, last_read_id, session_ref, last_seen_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO members (pool_id, handle, kind, role, status, last_read_id, session_ref, owner_id, last_seen_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     pool.id,
                     handle,
@@ -390,6 +500,7 @@ impl Database {
                     initial_status,
                     latest_msg_id,
                     session_val,
+                    owner_val,
                     now
                 ],
             )?;
@@ -403,6 +514,7 @@ impl Database {
                 status: initial_status.to_string(),
                 last_read_id: latest_msg_id,
                 session_ref: session_val,
+                owner_id: owner_val,
                 last_seen_at: now,
             })
         }
@@ -414,7 +526,7 @@ impl Database {
             .ok_or_else(|| anyhow!("pool '{}' not found", slug))?;
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, pool_id, handle, kind, role, status, last_read_id, session_ref, last_seen_at
+            "SELECT id, pool_id, handle, kind, role, status, last_read_id, session_ref, owner_id, last_seen_at
              FROM members WHERE pool_id = ?1 ORDER BY CASE WHEN kind = 'human' THEN 0 ELSE 1 END, id ASC",
         )?;
         let rows = stmt.query_map(params![pool.id], row_to_member)?;
@@ -425,7 +537,7 @@ impl Database {
         Ok(out)
     }
 
-    pub fn remove_member(&self, slug: &str, raw_handle: &str) -> Result<bool> {
+    pub fn remove_member(&self, slug: &str, raw_handle: &str, required_owner: Option<&str>) -> Result<bool> {
         let pool = self
             .get_pool(slug)?
             .ok_or_else(|| anyhow!("pool '{}' not found", slug))?;
@@ -434,10 +546,82 @@ impl Database {
             return Err(anyhow!("invalid handle"));
         }
         let conn = self.conn.lock().unwrap();
-        let affected = conn.execute(
-            "DELETE FROM members WHERE pool_id = ?1 AND handle = ?2 AND kind != 'human'",
-            params![pool.id, handle],
+        let affected = if let Some(owner) = required_owner {
+            conn.execute(
+                "DELETE FROM members WHERE pool_id = ?1 AND handle = ?2 AND kind != 'human' AND owner_id = ?3",
+                params![pool.id, handle, owner],
+            )?
+        } else {
+            conn.execute(
+                "DELETE FROM members WHERE pool_id = ?1 AND handle = ?2 AND kind != 'human'",
+                params![pool.id, handle],
+            )?
+        };
+        Ok(affected > 0)
+    }
+
+    pub fn list_remote_spaces(&self) -> Result<Vec<RemoteSpace>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, server_url, space_slug, invite_token, my_handle, created_at
+             FROM remote_spaces ORDER BY id ASC",
         )?;
+        let rows = stmt.query_map([], row_to_remote_space)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_remote_space(&self, id: i64) -> Result<Option<RemoteSpace>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT id, server_url, space_slug, invite_token, my_handle, created_at
+             FROM remote_spaces WHERE id = ?1",
+            params![id],
+            row_to_remote_space,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn upsert_remote_space(
+        &self,
+        server_url: &str,
+        space_slug: &str,
+        invite_token: &str,
+        my_handle: &str,
+    ) -> Result<RemoteSpace> {
+        let clean_url = server_url.trim().trim_end_matches('/').to_string();
+        let clean_slug = sanitize_slug(space_slug);
+        let clean_token = invite_token.trim().to_string();
+        let clean_handle = sanitize_handle(my_handle);
+        if clean_url.is_empty() || clean_slug.is_empty() || clean_token.is_empty() || clean_handle.is_empty() {
+            return Err(anyhow!("server_url, space_slug, invite_token, and my_handle are required"));
+        }
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO remote_spaces (server_url, space_slug, invite_token, my_handle, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(server_url, space_slug) DO UPDATE SET
+               invite_token = excluded.invite_token,
+               my_handle = excluded.my_handle",
+            params![clean_url, clean_slug, clean_token, clean_handle, now],
+        )?;
+        let space = conn.query_row(
+            "SELECT id, server_url, space_slug, invite_token, my_handle, created_at
+             FROM remote_spaces WHERE server_url = ?1 AND space_slug = ?2",
+            params![clean_url, clean_slug],
+            row_to_remote_space,
+        )?;
+        Ok(space)
+    }
+
+    pub fn delete_remote_space(&self, id: i64) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let affected = conn.execute("DELETE FROM remote_spaces WHERE id = ?1", params![id])?;
         Ok(affected > 0)
     }
 
@@ -453,7 +637,7 @@ impl Database {
             params![status, now, pool.id, handle],
         )?;
         conn.query_row(
-            "SELECT id, pool_id, handle, kind, role, status, last_read_id, session_ref, last_seen_at
+            "SELECT id, pool_id, handle, kind, role, status, last_read_id, session_ref, owner_id, last_seen_at
              FROM members WHERE pool_id = ?1 AND handle = ?2",
             params![pool.id, handle],
             row_to_member,
@@ -757,8 +941,40 @@ fn sanitize_intent(input: &str) -> String {
     }
 }
 
+fn generate_token_hex(num_bytes: usize) -> String {
+    let mut buf = vec![0u8; num_bytes];
+    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+        let _ = f.read_exact(&mut buf);
+    } else {
+        let nanos = Utc::now().timestamp_nanos_opt().unwrap_or(0) as u64;
+        for (i, b) in buf.iter_mut().enumerate() {
+            *b = ((nanos >> ((i % 8) * 8)) ^ (i as u64 * 31)) as u8;
+        }
+    }
+    let mut out = String::with_capacity(num_bytes * 2);
+    for b in buf {
+        out.push_str(&format!("{:02x}", b));
+    }
+    out
+}
+
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 fn row_to_pool(row: &rusqlite::Row<'_>) -> rusqlite::Result<Pool> {
     let hop_enabled_int: i64 = row.get(4)?;
+    let share_enabled_int: i64 = row.get(9)?;
+    let guest_board_int: i64 = row.get(10)?;
     Ok(Pool {
         id: row.get(0)?,
         slug: row.get(1)?,
@@ -769,7 +985,10 @@ fn row_to_pool(row: &rusqlite::Row<'_>) -> rusqlite::Result<Pool> {
         current_hops: row.get(6)?,
         guidelines: row.get(7)?,
         board: row.get(8)?,
-        created_at: row.get(9)?,
+        share_enabled: share_enabled_int != 0,
+        guest_can_edit_board: guest_board_int != 0,
+        invite_token: row.get(11)?,
+        created_at: row.get(12)?,
     })
 }
 
@@ -783,7 +1002,19 @@ fn row_to_member(row: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
         status: row.get(5)?,
         last_read_id: row.get(6)?,
         session_ref: row.get(7)?,
-        last_seen_at: row.get(8)?,
+        owner_id: row.get(8)?,
+        last_seen_at: row.get(9)?,
+    })
+}
+
+fn row_to_remote_space(row: &rusqlite::Row<'_>) -> rusqlite::Result<RemoteSpace> {
+    Ok(RemoteSpace {
+        id: row.get(0)?,
+        server_url: row.get(1)?,
+        space_slug: row.get(2)?,
+        invite_token: row.get(3)?,
+        my_handle: row.get(4)?,
+        created_at: row.get(5)?,
     })
 }
 

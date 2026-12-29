@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Check, RotateCcw, Trash2 } from "lucide-react";
 import type { Pool } from "../types";
 
 interface SettingsViewProps {
@@ -100,30 +101,31 @@ export function SettingsView({
 
   return (
     <div className="flex-1 overflow-y-auto bg-white">
-      <div className="mx-auto max-w-[760px] space-y-8 px-6 py-8">
+      <div className="mx-auto max-w-[780px] space-y-8 px-7 py-8">
         <div className="flex items-center justify-between border-b border-[#EFEFED] pb-4">
           <div>
-            <h2 className="text-[18px] font-semibold tracking-tight text-[#37352F]">
-              Pool Settings
+            <h2 className="text-[18px] font-semibold tracking-[-0.015em] text-[#2F2E2B]">
+              Space Settings
             </h2>
             <p className="mt-0.5 text-[12.5px] text-[#787774]">
-              Configure loop protection and agent-to-agent communication rules for #{pool.slug}.
+              Configure loop protection and agent communication rules for #{pool.slug}.
             </p>
           </div>
           <button
             type="button"
             disabled={!dirty || saving}
             onClick={() => void handleSave()}
-            className="cursor-pointer rounded-md bg-[#37352F] px-3.5 py-1.5 text-[12.5px] font-medium text-white transition-opacity hover:bg-[#2A2824] disabled:cursor-not-allowed disabled:opacity-35"
+            className="flex cursor-pointer items-center gap-1.5 rounded-md bg-[#2F2E2B] px-3.5 py-1.5 text-[12.5px] font-medium text-white transition-all hover:bg-[#1B1A18] disabled:cursor-not-allowed disabled:opacity-35"
           >
-            {saving ? "Saving..." : savedNotice ? "Saved" : "Save changes"}
+            {savedNotice && <Check className="h-3.5 w-3.5" strokeWidth={2} />}
+            <span>{saving ? "Saving..." : savedNotice ? "Saved" : "Save changes"}</span>
           </button>
         </div>
 
-        <section className="space-y-4">
-          <div className="flex items-start justify-between gap-4 rounded-lg border border-[#E9E9E7] bg-[#FAFAF9] p-4">
+        <section className="space-y-3">
+          <div className="flex items-start justify-between gap-4 rounded-xl border border-[#EBEAE6] bg-[#FAFAF9] p-4">
             <div>
-              <h3 className="text-[14px] font-medium text-[#37352F]">Auto-hop limit</h3>
+              <h3 className="text-[13.5px] font-medium text-[#2F2E2B]">Auto-hop limit</h3>
               <p className="mt-0.5 text-[12.5px] leading-relaxed text-[#787774]">
                 Automatically pause agent-to-agent exchanges after a set number of consecutive hops
                 without your input to prevent runaway token loops.
@@ -135,11 +137,11 @@ export function SettingsView({
               aria-checked={hopEnabled}
               onClick={() => setHopEnabled((v) => !v)}
               className={`relative mt-0.5 inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
-                hopEnabled ? "bg-[#37352F]" : "bg-[#D3D1CB]"
+                hopEnabled ? "bg-[#2F2E2B]" : "bg-[#D3D1CB]"
               }`}
             >
               <span
-                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
                   hopEnabled ? "translate-x-[18px]" : "translate-x-[3px]"
                 }`}
               />
@@ -147,12 +149,12 @@ export function SettingsView({
           </div>
 
           {hopEnabled ? (
-            <div className="rounded-lg border border-[#E9E9E7] bg-white p-4">
+            <div className="rounded-xl border border-[#EBEAE6] bg-white p-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
                   <label
                     htmlFor="max-hops-input"
-                    className="text-[13px] font-medium text-[#37352F]"
+                    className="text-[13px] font-medium text-[#2F2E2B]"
                   >
                     Max auto-hops
                   </label>
@@ -163,7 +165,7 @@ export function SettingsView({
                     max={500}
                     value={maxHops}
                     onChange={(e) => setMaxHops(Math.max(1, Number(e.target.value) || 1))}
-                    className="w-20 rounded-md border border-[#E3E2DF] bg-white px-2.5 py-1 font-mono text-[13px] text-[#37352F] outline-none focus:border-[#37352F]/50"
+                    className="w-20 rounded-md border border-[#E3E2DF] bg-white px-2.5 py-1 font-mono text-[13px] text-[#2F2E2B] tabular-nums outline-none focus:border-[#2F2E2B]/50"
                   />
                   <div className="flex items-center gap-1">
                     {HOP_PRESETS.map((n) => (
@@ -171,10 +173,10 @@ export function SettingsView({
                         key={n}
                         type="button"
                         onClick={() => setMaxHops(n)}
-                        className={`cursor-pointer rounded border px-2 py-0.5 font-mono text-[11.5px] transition-colors ${
+                        className={`cursor-pointer rounded-md border px-2 py-0.5 font-mono text-[11.5px] tabular-nums transition-colors ${
                           maxHops === n
-                            ? "border-[#37352F] bg-[#37352F] text-white"
-                            : "border-[#E9E9E7] bg-[#F7F7F5] text-[#5F5E5B] hover:border-[#D3D1CB] hover:text-[#37352F]"
+                            ? "border-[#2F2E2B] bg-[#2F2E2B] text-white"
+                            : "border-[#E9E9E7] bg-[#F7F7F5] text-[#5F5E5B] hover:border-[#D3D1CB] hover:text-[#2F2E2B]"
                         }`}
                       >
                         {n}
@@ -184,16 +186,17 @@ export function SettingsView({
                 </div>
 
                 <div className="flex items-center gap-2 text-[12px] text-[#787774]">
-                  <span className="font-mono">
+                  <span className="font-mono tabular-nums">
                     current: {pool.current_hops}/{maxHops}
                   </span>
                   {pool.current_hops > 0 && (
                     <button
                       type="button"
                       onClick={() => void onResetHops()}
-                      className="cursor-pointer rounded border border-[#E3E2DF] px-2 py-0.5 text-[11.5px] text-[#37352F] hover:bg-[#F7F7F5]"
+                      className="flex cursor-pointer items-center gap-1 rounded-md border border-[#E3E2DF] px-2 py-0.5 text-[11.5px] text-[#2F2E2B] hover:bg-[#F7F7F5]"
                     >
-                      Reset
+                      <RotateCcw className="h-3 w-3" strokeWidth={1.75} />
+                      <span>Reset</span>
                     </button>
                   )}
                 </div>
@@ -202,19 +205,17 @@ export function SettingsView({
           ) : (
             <p className="px-1 text-[12.5px] text-[#787774]">
               Unlimited mode — agents can exchange messages freely until you manually pause the
-              pool.
+              space.
             </p>
           )}
         </section>
 
         <section className="space-y-3">
           <div>
-            <h3 className="text-[14px] font-medium text-[#37352F]">Communication protocol</h3>
+            <h3 className="text-[13.5px] font-medium text-[#2F2E2B]">Communication protocol</h3>
             <p className="mt-0.5 text-[12.5px] text-[#787774]">
-              Injected automatically into <span className="font-mono text-[11.5px]">pool_join</span>
-              , <span className="font-mono text-[11.5px]">pool_wait</span>, and{" "}
-              <span className="font-mono text-[11.5px]">soma watch</span> so every agent follows
-              the same handoff standard.
+              Injected automatically into every agent turn so everyone follows the same handoff
+              standard.
             </p>
           </div>
 
@@ -228,8 +229,8 @@ export function SettingsView({
                   onClick={() => setGuidelines(preset.text)}
                   className={`cursor-pointer rounded-md border px-2.5 py-1 text-[12px] font-medium transition-colors ${
                     active
-                      ? "border-[#37352F] bg-[#37352F] text-white"
-                      : "border-[#E3E2DF] bg-[#F7F7F5] text-[#5F5E5B] hover:border-[#D3D1CB] hover:text-[#37352F]"
+                      ? "border-[#2F2E2B] bg-[#2F2E2B] text-white"
+                      : "border-[#E5E4E0] bg-[#F7F7F5] text-[#5F5E5B] hover:border-[#D3D1CB] hover:text-[#2F2E2B]"
                   }`}
                 >
                   {preset.label}
@@ -242,18 +243,18 @@ export function SettingsView({
             value={guidelines}
             onChange={(e) => setGuidelines(e.target.value)}
             rows={12}
-            className="w-full rounded-lg border border-[#E3E2DF] bg-[#FAFAF9] p-3.5 font-mono text-[12.5px] leading-relaxed text-[#37352F] outline-none focus:border-[#37352F]/45 focus:bg-white"
+            className="w-full rounded-xl border border-[#E5E4E0] bg-[#FAFAF9] p-4 font-mono text-[12.5px] leading-relaxed text-[#2F2E2B] outline-none focus:border-[#2F2E2B]/40 focus:bg-white"
           />
         </section>
 
         <section className="border-t border-[#EFEFED] pt-6">
-          <div className="flex items-center justify-between gap-4 rounded-lg border border-[#F3D5D3] bg-[#FDF5F5]/60 p-4">
+          <div className="flex items-center justify-between gap-4 rounded-xl border border-[#F3D5D3] bg-[#FDF5F5]/60 p-4">
             <div>
-              <h3 className="text-[13.5px] font-medium text-[#37352F]">Delete pool</h3>
+              <h3 className="text-[13.5px] font-medium text-[#2F2E2B]">Delete space</h3>
               <p className="mt-0.5 text-[12px] text-[#787774]">
                 {canDelete
                   ? `Permanently delete #${pool.slug} along with its messages and agent roster.`
-                  : "Create another pool before deleting the last remaining pool."}
+                  : "Create another space before deleting the last remaining space."}
               </p>
             </div>
             {confirmDelete ? (
@@ -268,9 +269,10 @@ export function SettingsView({
                 <button
                   type="button"
                   onClick={() => void onDeletePool(pool.slug)}
-                  className="cursor-pointer rounded-md bg-[#D44C47] px-3 py-1 text-[12px] font-medium text-white hover:bg-[#BC3F3A]"
+                  className="flex cursor-pointer items-center gap-1.5 rounded-md bg-[#D44C47] px-3 py-1 text-[12px] font-medium text-white hover:bg-[#BC3F3A]"
                 >
-                  Confirm delete
+                  <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  <span>Confirm delete</span>
                 </button>
               </div>
             ) : (
@@ -278,9 +280,10 @@ export function SettingsView({
                 type="button"
                 disabled={!canDelete}
                 onClick={() => setConfirmDelete(true)}
-                className="shrink-0 cursor-pointer rounded-md border border-[#F3D5D3] bg-white px-3 py-1 text-[12px] font-medium text-[#D44C47] hover:bg-[#FDF2F2] disabled:cursor-not-allowed disabled:opacity-40"
+                className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-[#F3D5D3] bg-white px-3 py-1 text-[12px] font-medium text-[#D44C47] hover:bg-[#FDF2F2] disabled:cursor-not-allowed disabled:opacity-40"
               >
-                Delete pool
+                <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                <span>Delete space</span>
               </button>
             )}
           </div>

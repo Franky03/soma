@@ -8,6 +8,9 @@ export interface Pool {
   current_hops: number;
   guidelines: string;
   board: string;
+  share_enabled: boolean;
+  guest_can_edit_board: boolean;
+  invite_token: string;
   created_at: string;
 }
 
@@ -20,7 +23,26 @@ export interface Member {
   status: "offline" | "listening" | "working";
   last_read_id: number;
   session_ref: string;
+  owner_id: string;
   last_seen_at: string;
+}
+
+export interface RemoteSpace {
+  id: number;
+  server_url: string;
+  space_slug: string;
+  invite_token: string;
+  my_handle: string;
+  created_at: string;
+}
+
+export interface ShareSpaceInfo {
+  share_enabled: boolean;
+  guest_can_edit_board: boolean;
+  invite_token: string;
+  tunnel_url: string | null;
+  cloudflared_available: boolean;
+  invite_link: string | null;
 }
 
 export interface CodexSessionInfo {
