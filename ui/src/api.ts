@@ -1,4 +1,5 @@
 import type {
+  ClaudeSessionInfo,
   CodexSessionInfo,
   Member,
   Message,
@@ -181,11 +182,37 @@ export async function attachCodexSession(
   );
 }
 
+export async function listClaudeSessions(): Promise<{
+  sessions: ClaudeSessionInfo[];
+  claude_found: boolean;
+}> {
+  return request<{ sessions: ClaudeSessionInfo[]; claude_found: boolean }>("/api/claude/sessions");
+}
+
+export async function attachClaudeSession(
+  slug: string,
+  payload: { handle: string; role: string; session_ref: string }
+): Promise<{ member: Member; members: Member[] }> {
+  return request<{ member: Member; members: Member[] }>(
+    `/api/pools/${encodeURIComponent(slug)}/join`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        handle: payload.handle,
+        kind: "claude",
+        role: payload.role,
+        session_ref: payload.session_ref,
+      }),
+    }
+  );
+}
+
 export async function attachRemoteCodexSession(payload: {
   remote_space_id: number;
   handle: string;
   role: string;
   session_ref: string;
+  kind?: "codex" | "claude";
 }): Promise<{ attached: boolean; handle: string }> {
   return request<{ attached: boolean; handle: string }>("/api/remote-spaces/attach-codex", {
     method: "POST",

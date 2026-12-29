@@ -1,5 +1,6 @@
 pub mod assets;
 pub mod auth;
+pub mod claude;
 pub mod cli;
 pub mod codex;
 pub mod db;
@@ -16,6 +17,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 
+use crate::claude::ClaudeRunner;
 use crate::codex::CodexRunner;
 use crate::db::Database;
 use crate::hub::Hub;
@@ -35,12 +37,14 @@ pub async fn start_server(host: &str, port: u16, db_path: PathBuf) -> Result<()>
     let database = Arc::new(Database::open(&db_path)?);
     let hub = Arc::new(Hub::new());
     let codex = Arc::new(CodexRunner::new());
+    let claude = Arc::new(ClaudeRunner::new());
     let tunnel = Arc::new(TunnelManager::new());
     let remote = Arc::new(RemoteWorkerManager::new());
     let state = AppState {
         db: database,
         hub,
         codex,
+        claude,
         tunnel,
         remote,
         port,

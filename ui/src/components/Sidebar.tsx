@@ -394,7 +394,7 @@ export function Sidebar({
             <Plug className="h-3.5 w-3.5 text-[#787774]" strokeWidth={1.75} />
             <span>Connect agents</span>
           </span>
-          <span className="font-mono text-[10.5px] text-[#9B9A97]">Codex · CLI</span>
+          <span className="font-mono text-[10.5px] text-[#9B9A97]">Codex · Claude</span>
         </button>
       </div>
 

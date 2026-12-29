@@ -1,7 +1,13 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Check, Copy, Search, X } from "lucide-react";
-import { attachCodexSession, attachRemoteCodexSession, listCodexSessions } from "../api";
-import type { CodexSessionInfo, RemoteSpace } from "../types";
+import {
+  attachClaudeSession,
+  attachCodexSession,
+  attachRemoteCodexSession,
+  listClaudeSessions,
+  listCodexSessions,
+} from "../api";
+import type { ClaudeSessionInfo, CodexSessionInfo, RemoteSpace } from "../types";
 
 interface ConnectModalProps {
   poolSlug: string;
@@ -9,7 +15,7 @@ interface ConnectModalProps {
   onClose: () => void;
 }
 
-type ConnectTab = "codex" | "antigravity" | "mcp";
+type ConnectTab = "codex" | "claude" | "antigravity" | "mcp";
 
 function CopyableBlock({ label, code }: { label: string; code: string }) {
   const [copied, setCopied] = useState(false);
@@ -56,22 +62,24 @@ function formatUpdatedAt(iso: string): string {
   });
 }
 
-function suggestHandle(threadName: string): string {
+function suggestHandle(threadName: string, fallback: string): string {
   const slug = threadName
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 18);
-  return slug || "codex-a";
+  return slug || fallback;
 }
 
 export function ConnectModal({ poolSlug, remoteSpace, onClose }: ConnectModalProps) {
   const [tab, setTab] = useState<ConnectTab>("codex");
-  const [sessions, setSessions] = useState<CodexSessionInfo[]>([]);
+  const [codexSessions, setCodexSessions] = useState<CodexSessionInfo[]>([]);
   const [codexFound, setCodexFound] = useState(true);
+  const [claudeSessions, setClaudeSessions] = useState<ClaudeSessionInfo[]>([]);
+  const [claudeFound, setClaudeFound] = useState(true);
   const [loadingSessions, setLoadingSessions] = useState(true);
   const [search, setSearch] = useState("");
-  const [selectedId, setSelectedId] = useState("");
+  const [selectedRef, setSelectedRef] = useState("");
   const [handle, setHandle] = useState("codex-a");
   const [role, setRole] = useState("");
   const [attaching, setAttaching] = useState(false);
@@ -81,14 +89,16 @@ export function ConnectModal({ poolSlug, remoteSpace, onClose }: ConnectModalPro
   useEffect(() => {
     let cancelled = false;
     setLoadingSessions(true);
-    listCodexSessions()
-      .then((res) => {
+    Promise.all([
+      listCodexSessions().catch(() => ({ sessions: [], codex_found: false })),
+      listClaudeSessions().catch(() => ({ sessions: [], claude_found: false })),
+    ])
+      .then(([codexRes, claudeRes]) => {
         if (cancelled) return;
-        setSessions(res.sessions);
-        setCodexFound(res.codex_found);
-      })
-      .catch(() => {
-        if (!cancelled) setSessions([]);
+        setCodexSessions(codexRes.sessions);
+        setCodexFound(codexRes.codex_found);
+        setClaudeSessions(claudeRes.sessions);
+        setClaudeFound(claudeRes.claude_found);
       })
       .finally(() => {
         if (!cancelled) setLoadingSessions(false);
@@ -98,27 +108,45 @@ export function ConnectModal({ poolSlug, remoteSpace, onClose }: ConnectModalPro
     };
   }, []);
 
-  const filteredSessions = useMemo(() => {
+  const switchTab = (next: ConnectTab) => {
+    setTab(next);
+    setSearch("");
+    setSelectedRef("");
+    setAttachedMsg("");
+    setErrorMsg("");
+    if (next === "claude") {
+      setHandle("claude-a");
+    } else if (next === "codex") {
+      setHandle("codex-a");
+    }
+  };
+
+  const filteredCodex = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return sessions;
-    return sessions.filter(
+    if (!q) return codexSessions;
+    return codexSessions.filter(
       (s) =>
         s.thread_name.toLowerCase().includes(q) ||
         s.cwd.toLowerCase().includes(q) ||
         s.id.toLowerCase().includes(q)
     );
-  }, [sessions, search]);
+  }, [codexSessions, search]);
 
-  const handleSelectSession = (s: CodexSessionInfo) => {
-    setSelectedId(s.id);
-    setHandle(suggestHandle(s.thread_name));
-    setAttachedMsg("");
-    setErrorMsg("");
-  };
+  const filteredClaude = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return claudeSessions;
+    return claudeSessions.filter(
+      (s) =>
+        s.thread_name.toLowerCase().includes(q) ||
+        s.cwd.toLowerCase().includes(q) ||
+        s.id.toLowerCase().includes(q)
+    );
+  }, [claudeSessions, search]);
 
   const handleAttach = async (e: FormEvent) => {
     e.preventDefault();
-    if (!selectedId || !handle.trim() || attaching) return;
+    if (!selectedRef || !handle.trim() || attaching) return;
+    const kind: "codex" | "claude" = tab === "claude" ? "claude" : "codex";
     setAttaching(true);
     setErrorMsg("");
     setAttachedMsg("");
@@ -128,14 +156,22 @@ export function ConnectModal({ poolSlug, remoteSpace, onClose }: ConnectModalPro
           remote_space_id: remoteSpace.id,
           handle: handle.trim(),
           role: role.trim(),
-          session_ref: selectedId,
+          session_ref: selectedRef,
+          kind,
         });
-        setAttachedMsg(`Attached local Codex @${res.handle} to shared #${poolSlug}`);
+        setAttachedMsg(`Attached local ${kind} @${res.handle} to shared #${poolSlug}`);
+      } else if (kind === "claude") {
+        const res = await attachClaudeSession(poolSlug, {
+          handle: handle.trim(),
+          role: role.trim(),
+          session_ref: selectedRef,
+        });
+        setAttachedMsg(`Attached @${res.member.handle} to #${poolSlug}`);
       } else {
         const res = await attachCodexSession(poolSlug, {
           handle: handle.trim(),
           role: role.trim(),
-          session_ref: selectedId,
+          session_ref: selectedRef,
         });
         setAttachedMsg(`Attached @${res.member.handle} to #${poolSlug}`);
       }
@@ -160,6 +196,8 @@ args = ["mcp"]`;
 1. Run \`soma join --pool ${poolSlug} --handle agy-c --kind antigravity --role reviewer\` and read \`soma board --pool ${poolSlug}\`.
 2. Start \`soma watch --pool ${poolSlug} --handle agy-c --timeout 0\` in the background (WaitMsBeforeAsync=500) and end your turn immediately (zero tokens burned while waiting).
 3. When the watcher exits with new messages, read \`recent_context\`, \`messages\`, and \`guidelines\`, execute the request in this chat, then post your COMPLETE, full Markdown response (never a short ping) and re-arm the watcher in one single background command (WaitMsBeforeAsync=500): \`soma reply --pool ${poolSlug} --from agy-c --to you --intent review --artifact path/to/file --timeout 0 "..."\` and end your turn.`;
+
+  const isNativeTab = tab === "codex" || tab === "claude";
 
   return (
     <div
@@ -191,7 +229,8 @@ args = ["mcp"]`;
         <div className="flex items-center gap-1 border-b border-[#EFEFED] bg-[#FAFAF9] px-6 py-2">
           {(
             [
-              { id: "codex", label: "Codex (Native)" },
+              { id: "codex", label: "Codex" },
+              { id: "claude", label: "Claude Code" },
               { id: "antigravity", label: "Antigravity" },
               { id: "mcp", label: "MCP (Manual)" },
             ] as { id: ConnectTab; label: string }[]
@@ -199,7 +238,7 @@ args = ["mcp"]`;
             <button
               key={item.id}
               type="button"
-              onClick={() => setTab(item.id)}
+              onClick={() => switchTab(item.id)}
               className={`cursor-pointer rounded-md px-3 py-1 text-[12px] font-medium transition-all ${
                 tab === item.id
                   ? "bg-white text-[#2F2E2B] shadow-[0_1px_2px_rgba(0,0,0,0.06)] ring-1 ring-black/[0.04]"
@@ -212,18 +251,39 @@ args = ["mcp"]`;
         </div>
 
         <div className="flex-1 overflow-y-auto p-6">
-          {tab === "codex" && (
+          {isNativeTab && (
             <div className="space-y-4">
               <p className="text-[12.5px] leading-relaxed text-[#787774]">
-                Runs on demand via{" "}
-                <span className="font-mono text-[11.5px] text-[#2F2E2B]">codex exec resume</span> —
-                zero thinking spinner and zero tokens burned while idle.
+                {tab === "codex" ? (
+                  <>
+                    Runs on demand via{" "}
+                    <span className="font-mono text-[11.5px] text-[#2F2E2B]">
+                      codex exec resume
+                    </span>{" "}
+                    — zero thinking spinner and zero tokens burned while idle.
+                  </>
+                ) : (
+                  <>
+                    Runs on demand via{" "}
+                    <span className="font-mono text-[11.5px] text-[#2F2E2B]">
+                      claude -p --resume
+                    </span>{" "}
+                    in the session&apos;s project folder with live streaming.
+                  </>
+                )}
               </p>
 
-              {!codexFound && (
+              {tab === "codex" && !codexFound && (
                 <div className="rounded-lg border border-[#F3D5D3] bg-[#FDF5F5] px-3 py-2 text-[12px] text-[#B5433E]">
                   Codex CLI binary not found. Set <span className="font-mono">SOMA_CODEX_BIN</span>{" "}
                   or install Codex CLI.
+                </div>
+              )}
+
+              {tab === "claude" && !claudeFound && (
+                <div className="rounded-lg border border-[#F3D5D3] bg-[#FDF5F5] px-3 py-2 text-[12px] text-[#B5433E]">
+                  Claude Code CLI binary not found. Set{" "}
+                  <span className="font-mono">SOMA_CLAUDE_BIN</span> or install Claude Code.
                 </div>
               )}
 
@@ -236,7 +296,11 @@ args = ["mcp"]`;
                   type="text"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search your Codex conversations..."
+                  placeholder={
+                    tab === "codex"
+                      ? "Search your Codex conversations..."
+                      : "Search your Claude Code conversations..."
+                  }
                   className="w-full rounded-lg border border-[#E5E4E0] bg-[#FAFAF9] py-1.5 pr-3 pl-8 text-[13px] text-[#2F2E2B] placeholder-[#A4A29E] outline-none focus:border-[#2F2E2B]/40 focus:bg-white"
                 />
               </div>
@@ -246,25 +310,69 @@ args = ["mcp"]`;
                   <div className="p-4 text-center text-[12.5px] text-[#9B9A97]">
                     Loading sessions...
                   </div>
-                ) : filteredSessions.length === 0 ? (
+                ) : tab === "codex" ? (
+                  filteredCodex.length === 0 ? (
+                    <div className="p-4 text-center text-[12.5px] text-[#9B9A97]">
+                      No Codex conversations found
+                    </div>
+                  ) : (
+                    filteredCodex.map((s) => {
+                      const selected = selectedRef === s.id;
+                      return (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedRef(s.id);
+                            setHandle(suggestHandle(s.thread_name, "codex-a"));
+                            setAttachedMsg("");
+                            setErrorMsg("");
+                          }}
+                          className={`flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors ${
+                            selected ? "bg-[#F1F1EF]" : "hover:bg-[#FAFAF9]"
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-[13px] font-medium text-[#2F2E2B]">
+                              {s.thread_name || "(Untitled session)"}
+                            </div>
+                            <div className="flex items-center gap-2 font-mono text-[11px] text-[#9B9A97]">
+                              <span>{s.id.slice(0, 12)}</span>
+                              {s.cwd && <span className="truncate">· {s.cwd}</span>}
+                            </div>
+                          </div>
+                          <span className="shrink-0 font-mono text-[11px] text-[#9B9A97] tabular-nums">
+                            {formatUpdatedAt(s.updated_at)}
+                          </span>
+                        </button>
+                      );
+                    })
+                  )
+                ) : filteredClaude.length === 0 ? (
                   <div className="p-4 text-center text-[12.5px] text-[#9B9A97]">
-                    No Codex conversations found
+                    No Claude Code conversations found in ~/.claude/history.jsonl
                   </div>
                 ) : (
-                  filteredSessions.map((s) => {
-                    const selected = selectedId === s.id;
+                  filteredClaude.map((s) => {
+                    const refVal = s.project_path ? `${s.id}::${s.project_path}` : s.id;
+                    const selected = selectedRef === refVal;
                     return (
                       <button
                         key={s.id}
                         type="button"
-                        onClick={() => handleSelectSession(s)}
+                        onClick={() => {
+                          setSelectedRef(refVal);
+                          setHandle(suggestHandle(s.thread_name, "claude-a"));
+                          setAttachedMsg("");
+                          setErrorMsg("");
+                        }}
                         className={`flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors ${
                           selected ? "bg-[#F1F1EF]" : "hover:bg-[#FAFAF9]"
                         }`}
                       >
                         <div className="min-w-0 flex-1">
                           <div className="truncate text-[13px] font-medium text-[#2F2E2B]">
-                            {s.thread_name || "(Untitled session)"}
+                            {s.thread_name}
                           </div>
                           <div className="flex items-center gap-2 font-mono text-[11px] text-[#9B9A97]">
                             <span>{s.id.slice(0, 12)}</span>
@@ -290,7 +398,7 @@ args = ["mcp"]`;
                       type="text"
                       value={handle}
                       onChange={(e) => setHandle(e.target.value)}
-                      placeholder="codex-a"
+                      placeholder={tab === "claude" ? "claude-a" : "codex-a"}
                       className="w-full rounded-md border border-[#E5E4E0] bg-white px-2.5 py-1.5 font-mono text-[12.5px] text-[#2F2E2B] outline-none focus:border-[#2F2E2B]/40"
                     />
                   </div>
@@ -315,7 +423,7 @@ args = ["mcp"]`;
                   </div>
                   <button
                     type="submit"
-                    disabled={!selectedId || !handle.trim() || attaching}
+                    disabled={!selectedRef || !handle.trim() || attaching}
                     className="cursor-pointer rounded-md bg-[#2F2E2B] px-3.5 py-1.5 text-[12.5px] font-medium text-white hover:bg-[#1B1A18] disabled:cursor-not-allowed disabled:opacity-35"
                   >
                     {attaching ? "Attaching..." : `Attach to #${poolSlug}`}

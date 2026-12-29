@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -8,6 +9,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::task::JoinHandle;
 
+use crate::claude::{find_claude_binary, split_claude_session_ref};
 use crate::codex::{find_codex_binary, first_line_preview};
 use crate::db::{extract_mentions, sanitize_handle};
 use crate::models::{Message, RemoteSpace, WaitResponse};
@@ -23,10 +25,11 @@ impl RemoteWorkerManager {
         }
     }
 
-    pub fn attach_codex(
+    pub fn attach_agent(
         &self,
         space: RemoteSpace,
         raw_handle: String,
+        kind: String,
         role: String,
         session_ref: String,
     ) -> anyhow::Result<String> {
@@ -34,6 +37,11 @@ impl RemoteWorkerManager {
         if handle.is_empty() || handle == "all" {
             return Err(anyhow::anyhow!("invalid handle '{}'", raw_handle));
         }
+        let clean_kind = if kind.eq_ignore_ascii_case("claude") {
+            "claude".to_string()
+        } else {
+            "codex".to_string()
+        };
         let key = (space.id, handle.clone());
         {
             let mut map = self.workers.lock().unwrap();
@@ -42,7 +50,7 @@ impl RemoteWorkerManager {
             }
             let handle_clone = handle.clone();
             let jh = tokio::spawn(async move {
-                run_remote_codex_worker(space, handle_clone, role, session_ref).await;
+                run_remote_agent_worker(space, handle_clone, clean_kind, role, session_ref).await;
             });
             map.insert(key, jh);
         }
@@ -64,9 +72,10 @@ impl RemoteWorkerManager {
     }
 }
 
-async fn run_remote_codex_worker(
+async fn run_remote_agent_worker(
     space: RemoteSpace,
     handle: String,
+    kind: String,
     role: String,
     mut session_ref: String,
 ) {
@@ -82,7 +91,7 @@ async fn run_remote_codex_worker(
         .header("X-Soma-Guest", &guest_header)
         .json(&json!({
             "handle": handle,
-            "kind": "codex",
+            "kind": kind,
             "role": role,
             "session_ref": ""
         }))
@@ -148,48 +157,63 @@ async fn run_remote_codex_worker(
         );
         let reply_to_id = wait_data.messages.last().map(|m| m.id);
 
-        let exec_res = match run_local_codex_for_remote(
-            &client,
-            base,
-            &space.space_slug,
-            &auth,
-            &guest_header,
-            &handle,
-            "resume",
-            &session_ref,
-            &prompt,
-        )
-        .await
-        {
-            Ok(r) => Ok(r),
-            Err(err) if err.to_string().contains("already has an active writer") => {
-                post_remote_stream(
-                    &client,
-                    base,
-                    &space.space_slug,
-                    &auth,
-                    &guest_header,
-                    &handle,
-                    "starting",
-                    "Session locked by Codex app — forking with full context...",
-                    "",
-                    false,
-                )
-                .await;
-                run_local_codex_for_remote(
-                    &client,
-                    base,
-                    &space.space_slug,
-                    &auth,
-                    &guest_header,
-                    &handle,
-                    "fork",
-                    &session_ref,
-                    &prompt,
-                )
-                .await
+        let exec_res = if kind == "claude" {
+            run_local_claude_for_remote(
+                &client,
+                base,
+                &space.space_slug,
+                &auth,
+                &guest_header,
+                &handle,
+                &session_ref,
+                &prompt,
+            )
+            .await
+            .map(|text| (text, None))
+        } else {
+            match run_local_codex_for_remote(
+                &client,
+                base,
+                &space.space_slug,
+                &auth,
+                &guest_header,
+                &handle,
+                "resume",
+                &session_ref,
+                &prompt,
+            )
+            .await
+            {
+                Ok(r) => Ok(r),
+                Err(err) if err.to_string().contains("already has an active writer") => {
+                    post_remote_stream(
+                        &client,
+                        base,
+                        &space.space_slug,
+                        &auth,
+                        &guest_header,
+                        &handle,
+                        "starting",
+                        "Session locked by Codex app — forking with full context...",
+                        "",
+                        false,
+                    )
+                    .await;
+                    run_local_codex_for_remote(
+                        &client,
+                        base,
+                        &space.space_slug,
+                        &auth,
+                        &guest_header,
+                        &handle,
+                        "fork",
+                        &session_ref,
+                        &prompt,
+                    )
+                    .await
+                }
+                Err(err) => Err(err),
             }
-            Err(err) => Err(err),
         };
 
         post_remote_stream(
@@ -472,4 +496,135 @@ async fn run_local_codex_for_remote(
         raw_stdout.trim().to_string()
     };
     Err(anyhow::anyhow!("codex exited with status {}: {}", status, detail))
+}
+
+async fn run_local_claude_for_remote(
+    client: &reqwest::Client,
+    base: &str,
+    slug: &str,
+    auth: &str,
+    guest: &str,
+    handle: &str,
+    session_ref: &str,
+    prompt: &str,
+) -> anyhow::Result<String> {
+    let bin = find_claude_binary()
+        .ok_or_else(|| anyhow::anyhow!("claude CLI binary not found on this machine"))?;
+    let (session_id, project_cwd) = split_claude_session_ref(session_ref);
+    let mut cmd = Command::new(&bin);
+    cmd.args([
+        "-p",
+        "--resume",
+        session_id,
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--permission-mode",
+        "acceptEdits",
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+
+    if let Some(dir) = project_cwd {
+        if PathBuf::from(dir).is_dir() {
+            cmd.current_dir(dir);
+        }
+    }
+
+    let mut child = cmd.spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(prompt.as_bytes()).await?;
+        stdin.shutdown().await?;
+    }
+
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let stderr_task = tokio::spawn(async move {
+        let mut buf = String::new();
+        if let Some(se) = stderr {
+            let mut lines = BufReader::new(se).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if !buf.is_empty() {
+                    buf.push('\n');
+                }
+                buf.push_str(&line);
+            }
+        }
+        buf
+    });
+
+    let mut last_text = String::new();
+    let mut final_result = String::new();
+    let mut raw_stdout = String::new();
+
+    if let Some(so) = stdout {
+        let mut lines = BufReader::new(so).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+                let ev_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                if ev_type == "system" {
+                    post_remote_stream(client, base, slug, auth, guest, handle, "thinking", "Thinking...", &last_text, false).await;
+                } else if ev_type == "assistant" {
+                    if let Some(content) = val.get("message").and_then(|m| m.get("content")).and_then(|c| c.as_array()) {
+                        for block in content {
+                            match block.get("type").and_then(|v| v.as_str()).unwrap_or("") {
+                                "thinking" => {
+                                    let t = block.get("thinking").and_then(|v| v.as_str()).unwrap_or("");
+                                    let d = first_line_preview(t, 100);
+                                    post_remote_stream(client, base, slug, auth, guest, handle, "thinking", if d.is_empty() { "Thinking..." } else { &d }, &last_text, false).await;
+                                }
+                                "tool_use" => {
+                                    let n = block.get("name").and_then(|v| v.as_str()).unwrap_or("tool");
+                                    post_remote_stream(client, base, slug, auth, guest, handle, "tool", &format!("Using {}...", n), &last_text, false).await;
+                                }
+                                "text" => {
+                                    if let Some(t) = block.get("text").and_then(|v| v.as_str()) {
+                                        if !t.trim().is_empty() {
+                                            last_text = t.to_string();
+                                            post_remote_stream(client, base, slug, auth, guest, handle, "writing", "Writing response...", &last_text, false).await;
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                } else if ev_type == "result" {
+                    if let Some(res) = val.get("result").and_then(|v| v.as_str()) {
+                        if !res.trim().is_empty() {
+                            final_result = res.to_string();
+                        }
+                    }
+                }
+            } else {
+                if !raw_stdout.is_empty() {
+                    raw_stdout.push('\n');
+                }
+                raw_stdout.push_str(trimmed);
+            }
+        }
+    }
+
+    let status = child.wait().await?;
+    let stderr_text = stderr_task.await.unwrap_or_default();
+    if !final_result.trim().is_empty() {
+        return Ok(final_result);
+    }
+    if !last_text.trim().is_empty() {
+        return Ok(last_text);
+    }
+    if status.success() {
+        return Ok(raw_stdout);
+    }
+    let detail = if !stderr_text.trim().is_empty() {
+        stderr_text.trim().to_string()
+    } else {
+        raw_stdout.trim().to_string()
+    };
+    Err(anyhow::anyhow!("claude exited with status {}: {}", status, detail))
 }

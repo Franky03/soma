@@ -20,6 +20,7 @@ use tower_http::cors::{Any, CorsLayer};
 
 use crate::assets;
 use crate::auth::{CallerAccess, authorize_space_access, require_local_owner};
+use crate::claude::{self, ClaudeRunner};
 use crate::codex::{self, CodexRunner};
 use crate::db::{Database, sanitize_handle};
 use crate::hub::Hub;
@@ -37,6 +38,7 @@ pub struct AppState {
     pub db: Arc<Database>,
     pub hub: Arc<Hub>,
     pub codex: Arc<CodexRunner>,
+    pub claude: Arc<ClaudeRunner>,
     pub tunnel: Arc<TunnelManager>,
     pub remote: Arc<RemoteWorkerManager>,
     pub port: u16,
@@ -51,6 +53,7 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/api/health", get(health))
         .route("/api/codex/sessions", get(list_codex_sessions))
+        .route("/api/claude/sessions", get(list_claude_sessions))
         .route("/api/remote-spaces", get(list_remote_spaces).post(create_remote_space))
         .route("/api/remote-spaces/{id}", delete(delete_remote_space))
         .route("/api/remote-spaces/attach-codex", post(attach_remote_codex))
@@ -100,6 +103,19 @@ async fn list_codex_sessions(headers: HeaderMap) -> impl IntoResponse {
     (
         StatusCode::OK,
         Json(json!({ "sessions": sessions, "codex_found": codex_found })),
+    )
+        .into_response()
+}
+
+async fn list_claude_sessions(headers: HeaderMap) -> impl IntoResponse {
+    if let Err((status, msg)) = require_local_owner(&headers) {
+        return err_response(status, msg);
+    }
+    let sessions = claude::list_claude_sessions(60);
+    let claude_found = claude::find_claude_binary().is_some();
+    (
+        StatusCode::OK,
+        Json(json!({ "sessions": sessions, "claude_found": claude_found })),
     )
         .into_response()
 }
@@ -165,9 +181,10 @@ async fn attach_remote_codex(
         Ok(None) => return err_response(StatusCode::NOT_FOUND, "remote space not found".to_string()),
         Err(err) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
     };
-    match state.remote.attach_codex(
+    match state.remote.attach_agent(
         space,
         req.handle,
+        req.kind.unwrap_or_else(|| "codex".to_string()),
         req.role.unwrap_or_default(),
         req.session_ref,
     ) {
@@ -306,6 +323,7 @@ async fn update_pool(
                 .publish(&pool.slug, PoolEvent::PoolUpdated { pool: public_pool });
             if pool.status == "active" {
                 state.codex.notify_pool(state.clone(), pool.slug.clone());
+                state.claude.notify_pool(state.clone(), pool.slug.clone());
             }
             (
                 StatusCode::OK,
@@ -525,11 +543,12 @@ async fn join_pool(
                     member: member.clone(),
                 },
             );
-            if matches!(access, CallerAccess::LocalOwner)
-                && !member.session_ref.is_empty()
-                && member.kind == "codex"
-            {
-                state.codex.notify_pool(state.clone(), slug.clone());
+            if matches!(access, CallerAccess::LocalOwner) && !member.session_ref.is_empty() {
+                if member.kind == "codex" {
+                    state.codex.notify_pool(state.clone(), slug.clone());
+                } else if member.kind == "claude" {
+                    state.claude.notify_pool(state.clone(), slug.clone());
+                }
             }
             let members = state.db.list_members(&slug).unwrap_or_default();
             (
@@ -651,6 +670,7 @@ pub fn post_message_core(
         );
     } else if pool.status == "active" {
         state.codex.notify_pool(state.clone(), slug.to_string());
+        state.claude.notify_pool(state.clone(), slug.to_string());
     }
 
     Ok((message, pool, hit_hop_limit))

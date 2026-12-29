@@ -50,6 +50,15 @@ pub struct CodexSessionInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClaudeSessionInfo {
+    pub id: String,
+    pub thread_name: String,
+    pub cwd: String,
+    pub project_path: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Message {
     pub id: i64,
     pub pool_id: i64,
@@ -161,6 +170,7 @@ pub struct AttachRemoteCodexRequest {
     pub handle: String,
     pub role: Option<String>,
     pub session_ref: String,
+    pub kind: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

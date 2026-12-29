@@ -460,7 +460,10 @@ impl Database {
                 m.session_ref
             };
             let updated_owner = if owner_id.is_some() { owner_val } else { m.owner_id };
-            let updated_status = if !updated_session.is_empty() && updated_kind == "codex" && m.status == "offline" {
+            let updated_status = if !updated_session.is_empty()
+                && (updated_kind == "codex" || updated_kind == "claude")
+                && m.status == "offline"
+            {
                 "listening".to_string()
             } else {
                 m.status
@@ -484,7 +487,9 @@ impl Database {
                 params![pool.id],
                 |r| r.get(0),
             )?;
-            let initial_status = if kind_val == "human" || (!session_val.is_empty() && kind_val == "codex") {
+            let initial_status = if kind_val == "human"
+                || (!session_val.is_empty() && (kind_val == "codex" || kind_val == "claude"))
+            {
                 "listening"
             } else {
                 "offline"

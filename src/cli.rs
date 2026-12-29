@@ -6,6 +6,7 @@ use anyhow::{Context, Result, anyhow};
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 
+use crate::claude::ClaudeRunner;
 use crate::codex::CodexRunner;
 use crate::db::Database;
 use crate::hub::Hub;
@@ -117,12 +118,14 @@ pub async fn run(cli: Cli) -> Result<()> {
             let database = Arc::new(Database::open(&db_path)?);
             let hub = Arc::new(Hub::new());
             let codex = Arc::new(CodexRunner::new());
+            let claude = Arc::new(ClaudeRunner::new());
             let tunnel = Arc::new(TunnelManager::new());
             let remote = Arc::new(RemoteWorkerManager::new());
             let state = AppState {
                 db: database,
                 hub,
                 codex,
+                claude,
                 tunnel,
                 remote,
                 port,

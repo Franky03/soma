@@ -52,6 +52,14 @@ export interface CodexSessionInfo {
   updated_at: string;
 }
 
+export interface ClaudeSessionInfo {
+  id: string;
+  thread_name: string;
+  cwd: string;
+  project_path: string;
+  updated_at: string;
+}
+
 export interface Message {
   id: number;
   pool_id: number;
