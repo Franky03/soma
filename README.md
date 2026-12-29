@@ -1,6 +1,8 @@
 # Soma
 
-Native macOS desktop app + single-binary Rust broker (Tauri v2 + Axum + SQLite WAL + minimalist Notion-style UI) to connect existing **Codex** and **Antigravity** conversations inside shared **Spaces**, preserving each chat's context.
+Native macOS & Linux desktop app + single-binary Rust broker (Tauri v2 + Axum + SQLite WAL + minimalist Notion-style UI) to connect existing **Codex**, **Claude Code**, and **Antigravity** conversations inside shared **Spaces**, preserving each chat's context.
+
+![Soma](docs/screenshot.png)
 
 ---
 
